@@ -77,6 +77,30 @@ function looksComplete(path: string, content: string): boolean {
   return !/```/.test(body);
 }
 
+/** A build is only worth charging for if it is actually usable: complete files, resolvable imports, parseable manifests. */
+function usable(files: AppFile[], kind: Kind): string | null {
+  if (!files.length) return 'no files returned';
+  if (kind === 'web') for (const p of REQUIRED_WEB) if (!files.some(f => f.path === p)) return `missing ${p}`;
+  if (kind === 'mobile' && !files.some(f => /^(src\/)?App\.(js|jsx|tsx|ts)$/.test(f.path))) return 'missing App.js';
+  for (const f of files) if (!looksComplete(f.path, f.content)) return `incomplete file ${f.path}`;
+  const pkg = files.find(f => f.path === 'package.json');
+  if (pkg) { try { JSON.parse(pkg.content); } catch { return 'package.json does not parse'; } }
+  for (const f of files) for (const m of f.content.matchAll(/from\s+['"](\.[^'"]+)['"]/g)) {
+    const { hit } = resolveImport(f.path, m[1], files);
+    if (!hit) return `unresolved import ${m[1]} in ${f.path}`;
+  }
+  for (const f of files) for (const m of f.content.matchAll(/import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"](\.[^'"]+)['"]/g)) {
+    const { hit } = resolveImport(f.path, m[2], files);
+    if (!hit) continue;
+    const have = exportsOf(hit.content);
+    for (const part of m[1].split(',')) {
+      const name = part.trim().split(/\s+as\s+/)[0]?.trim();
+      if (name && name !== 'default' && !have.has(name)) return `missing export ${name} from ${m[2]}`;
+    }
+  }
+  return null;
+}
+
 /** Files are written between ===FILE: path=== markers, so a reply cut short still yields every complete file before the cut. */
 function partsFrom(text: string, wanted: string[]): AppFile[] {
   const marks = [...text.matchAll(/^[ \t]*===FILE:\s*([^\s=]+)\s*===\s*$/gm)];
@@ -139,28 +163,34 @@ function relPath(fromFile: string, toPath: string) {
 function fixImports(files: AppFile[]): number {
   let fixed = 0;
   for (const f of files) {
-    f.content = f.content.replace(/(from\s+['"])([^'"]+)(['"])/g, (whole, pre: string, spec: string, post: string) => {
-      if (!/^(\.{1,2}\/|@\/)/.test(spec)) return whole;
-      const want = spec.startsWith('@/') ? spec.slice(2) : spec;
-      const direct = resolveImport(f.path, want, files);
-      if (direct.hit) {
-        const rel = relPath(f.path, direct.hit.path);
-        if (rel === spec) return whole;
-        fixed++;
-        return `${pre}${rel}${post}`;
-      }
-      const base = want.split('/').pop()!.replace(/\.(tsx|ts|jsx|js)$/, '');
-      const candidates = files.filter(x => x.path !== f.path && (x.path.split('/').pop() ?? '').replace(/\.(tsx|ts|jsx|js)$/, '') === base);
-      if (candidates.length === 1) {
-        fixed++;
-        return `${pre}${relPath(f.path, candidates[0].path)}${post}`;
-      }
-      return whole;
+    // Rewrite only import/export lines, so a string literal or comment that happens to contain
+    // `from '...'` is never touched.
+    const lines = f.content.split('\n');
+    const out = lines.map(line => {
+      if (!/\b(import|export)\b/.test(line) || !/\bfrom\s+['"]/.test(line)) return line;
+      return line.replace(/(from\s+['"])([^'"]+)(['"])/g, (whole, pre: string, spec: string, post: string) => {
+        if (!/^(\.\/{1,2}|@\/)/.test(spec)) return whole;
+        const want = spec.startsWith('@/') ? spec.slice(2) : spec;
+        const direct = resolveImport(f.path, want, files);
+        if (direct.hit) {
+          const rel = relPath(f.path, direct.hit.path);
+          if (rel === spec) return whole;
+          fixed++;
+          return `${pre}${rel}${post}`;
+        }
+        const base = want.split('/').pop()!.replace(/\.(tsx|ts|jsx|js)$/, '');
+        const candidates = files.filter(x => x.path !== f.path && (x.path.split('/').pop() ?? '').replace(/\.(tsx|ts|jsx|js)$/, '') === base);
+        if (candidates.length === 1) {
+          fixed++;
+          return `${pre}${relPath(f.path, candidates[0].path)}${post}`;
+        }
+        return whole;
+      });
     });
+    f.content = out.join('\n');
   }
-  // A generic component spreading a partial row trips the compiler's overlap check; the cast through unknown is the
-  // intended escape hatch and changes no behaviour.
-  for (const f of files) f.content = f.content.replace(/(?<!unknown )as Partial<([^>]+)>/g, 'as unknown as Partial<$1>');
+
+  for (const f of files) f.content = f.content.replace(/(?<!unknown )as Partial<([A-Za-z0-9_$]+(?:<[^>]*>)?)>/g, 'as unknown as Partial<$1>');
   return fixed;
 }
 
@@ -318,23 +348,29 @@ async function webProject(opts: { user: string; maxTokens: number; tm: string; t
   if (rewritten) steps.push(`imports:${rewritten}`);
   const typed = fixTypeImports(files);
   if (typed) steps.push(`types:${typed}`);
-  // Repair: a module imported for a name it does not export.
-  const need = new Map<string, Set<string>>();
+  // Repair: modules that are missing entirely, or that are imported for a name they do not export.
+  // One pass, one model call per module: create it if absent, otherwise rewrite it keeping
+  // every export it already has and adding the names the importers need.
+  const modulesToWrite = new Map<string, { names: Set<string>; existing: string | null }>();
   for (const f of files) for (const m of f.content.matchAll(/import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"](\.[^'"]+)['"]/g)) {
-    const { hit } = resolveImport(f.path, m[2], files);
-    if (!hit) continue;
-    const have = exportsOf(hit.content);
+    const { target, hit } = resolveImport(f.path, m[2], files);
+    const path = hit ? hit.path : (/\.(tsx?|jsx?|css)$/.test(target) ? target : `${target}.ts`);
+    if (!PATH_OK.test(path)) continue;
+    const have = hit ? exportsOf(hit.content) : new Set<string>();
+    const bucket = modulesToWrite.get(path) ?? { names: new Set<string>(), existing: hit ? hit.content : null };
     for (const part of m[1].split(',')) {
       const name = part.trim().split(/\s+as\s+/)[0]?.trim();
-      if (name && !have.has(name)) (need.get(hit.path) ?? need.set(hit.path, new Set()).get(hit.path)!).add(name);
+      if (name && name !== 'default' && !have.has(name)) bucket.names.add(name);
     }
+    if (bucket.names.size) modulesToWrite.set(path, bucket);
   }
-  for (const [path, names] of need) {
-    steps.push(`exports:${path}`);
-    const system = `${BUILD_STANDARD}\n\nYou are rewriting ONE file of a Next.js 15 (TypeScript) project so other files compile against it.\nFile: ${path}\nIt must export these names, because other files already import them: ${[...names].join(', ')}.\nKeep it small, complete, typed, and consistent with the rest of the project:\n${list.map(p => `- ${p.path}: ${p.purpose}`).join('\n')}\nOutput only ===FILE: ${path}=== followed by the whole file.`;
-    const got = partsFrom((await chat({ system, temperature: 0.2, maxTokens: 6000, model: tm, user: `Product: ${user}\n\nRewrite ${path} with those exports.` })).content, [path]);
+  for (const [path, { names, existing }] of [...modulesToWrite].slice(0, 4)) {
+    steps.push(`module:${path}`);
+    const system = `${BUILD_STANDARD}\n\nYou are writing ONE module of a Next.js 15 (TypeScript) project. Other files already import it, so it must exist and export at least these names: ${[...names].join(', ')}.\nPath: ${path}\n${existing ? `It currently looks like this; keep every export it already has and add the missing ones:\n${existing}\n\n` : ''}The project:\n${list.map(p => `- ${p.path}: ${p.purpose}`).join('\n')}\nWrite real types and functions, no placeholder, no comments. Output only ===FILE: ${path}=== followed by the file.`;
+    const got = partsFrom((await chat({ system, temperature: 0.2, maxTokens: 6000, model: tm, user: `Product: ${user}\n\nWrite ${path} exporting ${[...names].join(', ')}.` })).content, [path]);
     for (const f of got) put(f);
   }
+
   // Dependencies: add the packages we know, and rewrite anything that would need a package we cannot install.
   const pkgFile = files.find(f => f.path === 'package.json');
   if (pkgFile) {
@@ -357,32 +393,15 @@ async function webProject(opts: { user: string; maxTokens: number; tm: string; t
       }
     } catch { steps.push('deps:unreadable'); }
   }
-  // A relative import that still points at nothing would break the build; write the smallest module that satisfies it.
-  const orphans = new Map<string, Set<string>>();
-  for (const f of files) for (const m of f.content.matchAll(/import\s+(?:type\s+)?\{([^}]+)\}\s+from\s+['"](\.[^'"]+)['"]/g)) {
-    const { target, hit } = resolveImport(f.path, m[2], files);
-    if (hit) continue;
-    const path = /\.(tsx?|jsx?|css)$/.test(target) ? target : `${target}.ts`;
-    if (!PATH_OK.test(path)) continue;
-    const bucket = orphans.get(path) ?? new Set<string>();
-    for (const part of m[1].split(',')) {
-      const name = part.trim().split(/\s+as\s+/)[0]?.trim();
-      if (name) bucket.add(name);
-    }
-    orphans.set(path, bucket);
-  }
-  for (const [path, names] of [...orphans].slice(0, 2)) {
-    steps.push(`module:${path}`);
-    const system = `${BUILD_STANDARD}\n\nYou are writing ONE missing module of a Next.js 15 (TypeScript) project. Other files already import it, so it must exist and export exactly these names: ${[...names].join(', ')}.\nPath: ${path}\nThe project:\n${list.map(p => `- ${p.path}: ${p.purpose}`).join('\n')}\nWrite the module those imports imply: real types and functions, no placeholder, no comments. Output only ===FILE: ${path}=== followed by the file.`;
-    const got = partsFrom((await chat({ system, temperature: 0.2, maxTokens: 6000, model: tm, user: `Product: ${user}\n\nWrite ${path} exporting ${[...names].join(', ')}.` })).content, [path]);
-    for (const f of got) put(f);
-  }
+
   // A preview is the face of the build, so make one more, deliberately small, attempt before giving up.
   if (!files.some(f => f.path === 'preview.html')) {
     steps.push('preview-fallback');
     const tiny = await chat({ system: `${BUILD_STANDARD}\n\nWrite ONE file: a single self-contained HTML document named preview.html for the app described below. Under 120 lines. Inline CSS and JS only, no external requests, no frameworks. Show the main screen with real sample records and make the primary interactions work. Output only ===FILE: preview.html=== followed by the document, ending with </html>.`, temperature: 0.2, maxTokens: 9000, model: tm, user });
     files.push(...partsFrom(tiny.content, ['preview.html']));
   }
+  const webBad = usable(files, 'web');
+  if (webBad) throw new AiError(`Build came out unusable: ${webBad}. Try again.`);
   return cleanFiles(files);
 }
 
@@ -472,6 +491,8 @@ export async function POST(req: Request) {
     } catch { steps.push('review-skipped'); }
     if (kind === 'web' && !files.some(f => f.path === 'preview.html')) throw new AiError('The AI did not return a preview for this web app. Try again.');
     if (kind === 'mobile' && !files.some(f => /^(src\/)?App\.(js|jsx|tsx|ts)$/.test(f.path))) throw new AiError('The AI did not return App.js for this mobile app. Try again.');
+    const unusable = usable(files, kind);
+    if (unusable) throw new AiError(`Build came out unusable: ${unusable}. Try again.`);
     return NextResponse.json({ files, model, kind, tier, steps });
     } catch (e) {
       await refund(actor, 'generate');
