@@ -1,7 +1,8 @@
 'use client';
 import { useEffect, useState } from 'react';
 import Icon from '../Icon';
-import { useWs, ErrorNote, Acts } from '../ws';
+import { useWs, Acts } from '../ws';
+import AiErrorNote from './AiErrorNote';
 import { api, fmtDate } from '@/lib/client/api';
 import type { Doc } from '@/lib/client/store';
 import { cachedSettings } from '@/lib/client/settings';
@@ -12,13 +13,13 @@ type Draft = { title: string; persona: string; setting: string; hook: string; sc
 export default function Ugc() {
   const { store, status, toast, act } = useWs(); const { brand } = useBrand();
   const [count, setCount] = useState(3); const [platform, setPlatform] = useState(() => cachedSettings().agents.ugc.platform); const [list, setList] = useState<Doc<Draft>[]>([]);
-  const [busy, setBusy] = useState(''); const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(''); const [error, setError] = useState<unknown>(null); const [errFromGen, setErrFromGen] = useState(false);
   useEffect(() => { store.list<Draft>('ugc').then(setList).catch(() => {}); }, [store]);
-  async function gen() { setBusy('gen'); setError(null);
+  async function gen() { setBusy('gen'); setError(null); setErrFromGen(true);
     try { const r = await api<{ result: { drafts: Draft[] } }>('/api/growth/ugc', { count, platform, brief: briefFor(brand, 'ugc'), language: cachedSettings().personal.language });
       const saved: Doc<Draft>[] = []; for (const d of r.result.drafts ?? []) saved.push(await store.save<Draft>('ugc', { title: d.title, data: d })); setList(l => [...saved, ...l]); toast(`${saved.length} UGC drafts ready`); }
     catch (e) { setError(e); } finally { setBusy(''); } }
-  async function render(d: Doc<Draft>) { setBusy(d.id); setError(null);
+  async function render(d: Doc<Draft>) { setBusy(d.id); setError(null); setErrFromGen(false);
     try { const j = await api<{ id: string; status: string; output?: string[] }>('/api/media', { kind: 'video', prompt: d.data.videoPrompt, aspect: '9:16' }); const s = await store.save<Draft>('ugc', { id: d.id, title: d.title, data: { ...d.data, job: j } }); setList(l => l.map(x => x.id === s.id ? s : x)); toast('Render started'); }
     catch (e) { setError(e); } finally { setBusy(''); } }
   async function refresh(d: Doc<Draft>) { if (!d.data.job) return; try { const j = await api<{ id: string; status: string; output?: string[]; error?: string }>(`/api/media/${encodeURIComponent(d.data.job.id)}`); const s = await store.save<Draft>('ugc', { id: d.id, title: d.title, data: { ...d.data, job: j } }); setList(l => l.map(x => x.id === s.id ? s : x)); } catch (e) { setError(e); } }
@@ -28,9 +29,10 @@ export default function Ugc() {
       <p className="small muted">Writes phone-shot, creator-style video drafts: persona, setting, hook, timed script with shots, caption. Personas are archetypes, never fake customers. Footage renders through your media provider.</p>
       <div className="two"><label className="label">Drafts<input className="input" type="number" min={1} max={6} value={count} onChange={e => setCount(Number(e.target.value))} /></label>
         <label className="label">Platform<select className="input" value={platform} onChange={e => setPlatform(e.target.value)}>{['TikTok', 'Instagram Reels', 'YouTube Shorts'].map(p => <option key={p}>{p}</option>)}</select></label></div>
-      <button className="btn primary wide" disabled={!!busy} onClick={gen}>{busy === 'gen' ? <><span className="spin" />Writing drafts…</> : 'Write UGC drafts'}</button>
-      {!status.ai.ok && <p className="small muted">Needs <code>AI_API_KEY</code>. Rendering needs <code>REPLICATE_API_TOKEN</code> or <code>FAL_KEY</code>.</p>}
-      <ErrorNote error={error} onClose={() => setError(null)} />
+      <button className="btn primary wide" disabled={!!busy || !brand?.docs} onClick={gen}>{busy === 'gen' ? <><span className="spin" />Writing drafts…</> : 'Write UGC drafts'}</button>
+      {!brand?.docs && <p className="small muted">Write the strategy brief first: the drafts need your product, audience and voice, or they come back as a generic template. <a className="link" href="/app?view=marketing&amp;tab=strategy">Open Strategy</a></p>}
+      {!status.ai.ok && <p className="small muted">AI is not set up on this deployment yet. Saved drafts stay readable and renderable once a provider key is added in Integrations.</p>}
+      <AiErrorNote error={error} onClose={() => setError(null)} onRetry={errFromGen ? gen : undefined} busy={!!busy} retryLabel="Try again" />
     </section>
     <section className="docs">
       {!list.length ? <div className="blank"><h3>Short videos that look filmed, not produced</h3><p>Drafts land here for review. Nothing posts on its own.</p></div> : list.map(d => <article key={d.id} className="card spaced">

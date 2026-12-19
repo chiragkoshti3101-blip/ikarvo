@@ -1,8 +1,8 @@
 import { NextResponse } from 'next/server';
 import { requireActor } from '@/lib/auth';
-import { githubSession } from '@/lib/integrations';
-import { featureStatus } from '@/lib/env';
+import { githubToken } from '@/lib/integrations';
 import { fail, readJson, str } from '@/lib/http';
+import { withActorCreds } from '@/lib/byo';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
@@ -12,13 +12,19 @@ const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').rep
 /** Builds SEO / AI-readiness fix files and opens a reviewable PR. Never pushes to the default branch. */
 export async function POST(req: Request) {
   const actor = await requireActor(); if (actor instanceof NextResponse) return actor;
-  const f = featureStatus().github; if (!f.ok) return fail(503, `GitHub is not configured. Add ${f.missing.join(', ')}.`, f.missing);
-  const s = await githubSession(); if (!s) return fail(401, 'Connect GitHub first (Integrations → GitHub).');
+  const s = await withActorCreds(actor, () => githubToken());
+  if (!s) return fail(401, 'Connect GitHub from Integrations → GitHub (or save a personal access token there). Ikarvo only opens a review PR; nothing is pushed to your default branch.');
   const b = await readJson(req); if (!b) return fail(400, 'Request body must be JSON.');
   const repo = str(b.repo, 140); if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return fail(400, 'Repository must look like owner/name.');
-  const fixes = new Set((Array.isArray(b.fixes) ? b.fixes : []).map(String)); if (!fixes.size) return fail(400, 'Pick at least one fix.');
-  const site = str(b.siteUrl, 300).replace(/\/+$/, ''); const name = str(b.brandName, 100) || repo.split('/')[1]; const summary = str(b.summary, 600);
-  const pages = (Array.isArray(b.pages) ? b.pages : []).slice(0, 200) as Page[];
+  const fixes = new Set((Array.isArray(b.fixes) ? b.fixes : []).map(String)); if (!fixes.size) return fail(400, 'Pick at least one fix (llms, sitemap, robots, schema or meta).');
+  const site = str(b.siteUrl, 300).replace(/\/+$/, '');
+  if (site && !/^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(site)) return fail(400, 'siteUrl must be an absolute URL like https://example.com.');
+  const name = str(b.brandName, 100) || repo.split('/')[1]; const summary = str(b.summary, 600);
+  // Only accept real crawled pages, so the generated sitemap/llms.txt cannot contain blank or bogus URLs.
+  const pages = (Array.isArray(b.pages) ? b.pages : []).map(p => (p && typeof p === 'object' ? p : {}) as Page)
+    .filter(p => /^https?:\/\//i.test(str(p.url, 500)))
+    .slice(0, 200).map(p => ({ url: str(p.url, 500), title: str(p.title, 200), description: str(p.description, 400), issues: (Array.isArray(p.issues) ? p.issues : []).filter(i => i && typeof i.code === 'string').map(i => ({ code: String(i.code).slice(0, 40), message: String(i.message ?? '').slice(0, 300) })) }));
+  if (fixes.has('sitemap') && !pages.length) return fail(400, 'Run a site crawl first: a sitemap needs at least one crawlable page URL.');
   const gh = async (path: string, init?: RequestInit) => { const r = await fetch(`https://api.github.com${path}`, { ...init, cache: 'no-store', headers: { Authorization: `Bearer ${s.token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'ikarvo' } }); return { ok: r.ok, status: r.status, d: await r.json().catch(() => ({})) }; };
 
   const info = await gh(`/repos/${repo}`); if (!info.ok) return fail(info.status, `Cannot access ${repo}: ${info.d.message ?? info.status}`);

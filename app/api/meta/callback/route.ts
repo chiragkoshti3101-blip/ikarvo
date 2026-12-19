@@ -1,19 +1,20 @@
 import { NextResponse, type NextRequest } from 'next/server';
-import { appUrl, envValue } from '@/lib/env';
+import { appUrl } from '@/lib/env';
+import { appCred } from '@/lib/appcreds';
 import { requireActor } from '@/lib/auth';
-import { META_REQUIRED_SCOPES, graph, graphUrl, saveConn, metaAppMissing } from '@/lib/meta';
+import { META_REQUIRED_SCOPES, graph, graphUrl, saveConn, metaAppMissingAsync } from '@/lib/meta';
 export const runtime = 'nodejs';
 /** Code → short-lived token → long-lived (~60 day) user token, checks granted scopes, stores it for this workspace. */
 export async function GET(req: NextRequest) {
   const base = appUrl(req.nextUrl.origin);
   const back = (q: string) => { const r = NextResponse.redirect(`${base}/app?view=integrations&${q}`); r.cookies.delete('kx_meta_state'); return r; };
-  if (metaAppMissing().length) return back(`error=meta_missing_${metaAppMissing().join('_')}`);
+  const miss = await metaAppMissingAsync(); if (miss.length) return back(`error=meta_missing_${miss.join('_')}`);
   const err = req.nextUrl.searchParams.get('error'); if (err) return back(`error=meta_${encodeURIComponent(req.nextUrl.searchParams.get('error_reason') || err)}`);
   const code = req.nextUrl.searchParams.get('code');
   if (!code || req.nextUrl.searchParams.get('state') !== req.cookies.get('kx_meta_state')?.value) return back('error=meta_state');
   const actor = await requireActor(); if (actor instanceof NextResponse) return actor;
   const q = (p: Record<string, string>) => fetch(`${graphUrl('oauth/access_token')}?${new URLSearchParams(p)}`, { cache: 'no-store' }).then(r => r.json()).catch(() => null);
-  const id = envValue('META_APP_ID'), secret = envValue('META_APP_SECRET');
+  const [id, secret] = await Promise.all([appCred('META_APP_ID'), appCred('META_APP_SECRET')]);
   const short = await q({ client_id: id, client_secret: secret, redirect_uri: `${base}/api/meta/callback`, code });
   if (!short?.access_token) return back(`error=meta_token${short?.error?.code ? `_${short.error.code}` : ''}`);
   const long = await q({ grant_type: 'fb_exchange_token', client_id: id, client_secret: secret, fb_exchange_token: short.access_token });

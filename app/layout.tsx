@@ -1,59 +1,29 @@
-import type { Metadata, Viewport } from 'next';
+import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { Instrument_Serif, Hanken_Grotesk, JetBrains_Mono } from 'next/font/google';
 import './globals.css';
 import { THEME_BOOT } from '@/components/ThemeToggle';
+import CookieNotice from '@/components/CookieNotice';
+import { appUrl } from '@/lib/env';
 
 const display = Instrument_Serif({ subsets: ['latin'], weight: '400', style: ['normal', 'italic'], variable: '--font-display' });
 const sans = Hanken_Grotesk({ subsets: ['latin'], variable: '--font-sans' });
 const mono = JetBrains_Mono({ subsets: ['latin'], variable: '--font-mono' });
 
-// Canonical site origin for metadata. APP_URL is set per environment; fall back to the public domain.
-function siteUrl(): string {
-  const raw = (process.env.APP_URL || 'https://ikarvo.com').trim().replace(/\/+$/, '');
-  try { return new URL(raw).origin; } catch { return 'https://ikarvo.com'; }
-}
-const APP_URL = siteUrl();
-const TITLE = 'Ikarvo: build the product, then sell it';
-const DESC = 'Prompt-to-app builder with live preview, GitHub and Vercel shipping, UGC and motion ad studio, and a marketing planner. One workspace.';
-
 export const metadata: Metadata = {
-  metadataBase: new URL(APP_URL),
-  title: { default: TITLE, template: '%s · Ikarvo' },
-  description: DESC,
+  description: 'One workspace to build, ship and market your product: a prompt-to-app builder with live preview, an ad studio for UGC and motion ads, and an AI marketing planner. Free to start.',
   applicationName: 'Ikarvo',
-  category: 'technology',
+  metadataBase: new URL(appUrl('https://ikarvo.vercel.app')),
   alternates: { canonical: '/' },
+  openGraph: { type: 'website', siteName: 'Ikarvo', title: 'Ikarvo: build the product, then sell it', description: 'Prompt-to-app builder, ad studio and marketing planner in one workspace.', url: '/', locale: 'en_US' },
+  twitter: { card: 'summary_large_image', title: 'Ikarvo: build the product, then sell it', description: 'Prompt-to-app builder, ad studio and marketing planner in one workspace.' },
+  icons: { icon: '/icon.svg', apple: '/icon.svg' },
+  title: { default: 'Ikarvo: build the product, then sell it', template: '%s | Ikarvo' },
   robots: { index: true, follow: true },
-  openGraph: { type: 'website', locale: 'en_US', url: '/', siteName: 'Ikarvo', title: TITLE, description: DESC },
-  twitter: { card: 'summary_large_image', title: TITLE, description: DESC },
 };
 
-export const viewport: Viewport = {
-  colorScheme: 'light dark',
-  themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#ffffff' },
-    { media: '(prefers-color-scheme: dark)', color: '#0b0b0f' },
-  ],
-};
-
-const ORG_LD = {
-  '@context': 'https://schema.org',
-  '@type': 'Organization',
-  name: 'Ikarvo',
-  url: APP_URL,
-  description: DESC,
-  areaServed: 'US',
-};
+export const viewport = { width: 'device-width', initialScale: 1, themeColor: '#14120f' };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
-  return (
-    <html lang="en-US" suppressHydrationWarning className={`${display.variable} ${sans.variable} ${mono.variable}`}>
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
-        <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(ORG_LD) }} />
-      </head>
-      <body>{children}</body>
-    </html>
-  );
+  return <html lang="en" suppressHydrationWarning className={`${display.variable} ${sans.variable} ${mono.variable}`}><head><script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} /></head><body>{children}<CookieNotice /></body></html>;
 }

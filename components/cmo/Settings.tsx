@@ -27,7 +27,7 @@ const META: Record<Tab, [string, string]> = {
   account: ['Profile & security', 'Sign-in email, password and account deletion.'],
   devices: ['Sessions', 'Where you are signed in.'],
 };
-type Usage = { plan: string; planName?: string; allowance: number; used: number; remaining: number; resetsAt: string; events: { action: string; cost: number; at: string }[]; costs: Record<string, { cost: number; label: string }>; ledger: string };
+type Usage = { plan: string; planName?: string; unlimited?: boolean; allowance: number | null; used: number; remaining: number | null; resetsAt: string; events: { action: string; cost: number; at: string }[]; costs: Record<string, { cost: number; label: string }>; ledger: string };
 export function Row({ label, hint, children, htmlFor }: { label: string; hint?: React.ReactNode; children: React.ReactNode; htmlFor?: string }) {
   return <div className="s-row"><div className="s-row-l">{htmlFor ? <label htmlFor={htmlFor}>{label}</label> : <span>{label}</span>}{hint && <p>{hint}</p>}</div><div className="s-row-c">{children}</div></div>;
 }
@@ -122,13 +122,17 @@ function Credits({ settings }: { settings: S }) {
   if (error) return <ErrorNote error={error} />; if (!u) return <span className="spin" />;
   const est: [string, string, number][] = [['articles', 'article', 8], ['x', 'marketing', 8], ['linkedin', 'marketing', 4], ['reddit', 'reply', 20], ['geo', 'visibility', 4], ['ugc', 'ugc', 4], ['hn', 'hn', 1]];
   const rows = est.filter(([k]) => settings.agents[k as keyof S['agents']]?.on).map(([k, action, n]) => ({ k, label: u.costs[action]?.label ?? action, cost: u.costs[action]?.cost ?? 2, n }));
-  const total = rows.reduce((a, r) => a + r.cost * r.n, 0); const pct = Math.min(100, Math.round(u.used / u.allowance * 100));
-  return <div className="stack"><section className="s-card"><div className="row between"><h3>Credits · {u.planName ?? u.plan} plan</h3><span className={`pill ${u.remaining / u.allowance > .2 ? 'on' : 'off'}`}><i />{u.remaining / u.allowance > .2 ? 'Healthy' : 'Running low'}</span></div>
-    <div className="stats"><div className="stat"><span className="small muted">Used</span><b>{u.used}/{u.allowance}</b></div><div className="stat"><span className="small muted">Remaining</span><b>{u.remaining}</b></div><div className="stat"><span className="small muted">Resets</span><b>{new Date(u.resetsAt).toLocaleDateString('en-US', { day: 'numeric', month: 'short' })}</b></div></div>
-    <div className="meter"><i style={{ width: `${pct}%` }} /></div>
+  const total = rows.reduce((a, r) => a + r.cost * r.n, 0);
+  const over = !u.unlimited && total > (u.allowance ?? 0);
+  const pct = u.unlimited ? 0 : Math.min(100, Math.round(u.used / ((u.allowance || 1)) * 100));
+  const healthy = u.unlimited || (u.remaining ?? 0) / (u.allowance || 1) > .2;
+  return <div className="stack"><section className="s-card"><div className="row between"><h3>Credits · {u.planName ?? u.plan} plan</h3><span className={`pill ${healthy ? 'on' : 'off'}`}><i />{u.unlimited ? 'Unlimited' : healthy ? 'Healthy' : 'Running low'}</span></div>
+    <div className="stats"><div className="stat"><span className="small muted">Used</span><b>{u.unlimited ? u.used : <>{u.used}/{u.allowance}</>}</b></div><div className="stat"><span className="small muted">Remaining</span><b>{u.unlimited ? 'Unlimited' : u.remaining}</b></div><div className="stat"><span className="small muted">Resets</span><b>{u.unlimited ? 'Never' : new Date(u.resetsAt).toLocaleDateString([], { day: 'numeric', month: 'short' })}</b></div></div>
+    {!u.unlimited && <div className="meter"><i style={{ width: `${pct}%` }} /></div>}
+    {u.unlimited && <p className="small ok-text">Complimentary unlimited credits are active on this account: AI actions never run out. Video renders still follow your plan.</p>}
     <p className="small muted">Ledger: {u.ledger === 'memory' ? 'preview mode, kept in server memory and reset on restart' : 'Supabase (credit_events)'}. Failed AI calls are refunded automatically. Allowances: <code>CREDITS_FREE_MONTHLY</code> / <code>CREDITS_PRO_MONTHLY</code>.</p></section>
     <section className="s-card"><h3>Monthly estimate for enabled agents</h3><div className="table">{rows.map(r => <div key={r.k} className="tr"><span>{r.label}</span><span className="small muted">{r.cost} cr × {r.n}/mo</span><b>{r.cost * r.n} cr</b></div>)}</div>
-      <p className="small">Estimated {total} of {u.allowance} credits/month{total > u.allowance ? ' (over your allowance: turn agents off or upgrade in Billing)' : ` · ${u.allowance - total} spare`}.</p></section>
+      <p className="small">{u.unlimited ? `Estimated ${total} credits/month · no limit on this account.` : `Estimated ${total} of ${u.allowance} credits/month${over ? ' (over your allowance: turn agents off or upgrade in Billing)' : ` · ${(u.allowance ?? 0) - total} spare`}.`}</p></section>
     <section className="s-card"><h3>Price list</h3><div className="table">{Object.entries(u.costs).map(([k, c]) => <div key={k} className="tr"><span>{c.label}</span><span className="small muted">{k}</span><b>{c.cost} cr</b></div>)}</div><p className="small muted">Crawls, audits, competitor snapshots, design extraction, PageSpeed, publishing and exports are free.</p></section>
     <section className="s-card"><h3>Recent activity</h3>{u.events.length ? <div className="table">{u.events.map((e, i) => <div key={i} className="tr"><span>{e.action}</span><span className="small muted">{fmtDate(e.at)}</span><b className={e.cost < 0 ? 'ok-text' : ''}>{e.cost > 0 ? '−' : '+'}{Math.abs(e.cost)}</b></div>)}</div> : <p className="small muted">No credit activity yet.</p>}</section></div>;
 }
@@ -184,7 +188,7 @@ function Account() {
   async function changeEmail() { setError(null); const { error } = await createClient().auth.updateUser({ email: ne }); if (error) setError(error); else setMsg(`Confirmation sent to ${ne}. The change applies after you click the link.`); }
   async function changePw() { setError(null); if (pw.length < 10) return setError(new Error('Use at least 10 characters.')); if (pw !== pw2) return setError(new Error('Passwords do not match.')); const { error } = await createClient().auth.updateUser({ password: pw }); if (error) setError(error); else { toast('Password changed'); setPw(''); setPw2(''); } }
   async function del() { setError(null); try { await api('/api/account/delete', { confirm: confirmText }); location.href = '/'; } catch (e) { setError(e); } }
-  return <div className="stack">{!cloud && <p className="note setup">Preview mode: account changes need Supabase auth (NEXT_PUBLIC_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) and a signed-in user.</p>}
+  return <div className="stack">{!cloud && <p className="note setup">Sign in to manage your account.</p>}
     <section className="s-card"><header><h3>Email address</h3><p>Current: <b>{email}</b></p></header>
       <Row label="New email" htmlFor="a-em" hint="We send a confirmation link; the change applies after you click it."><input id="a-em" className="input" type="email" autoComplete="email" value={ne} onChange={e => setNe(e.target.value)} placeholder="new@company.com" disabled={!cloud} /></Row>
       {msg && <p className="small ok-text">{msg}</p>}
@@ -205,5 +209,5 @@ function Devices() {
   return <section className="s-card"><header><h3>Active sessions</h3></header><div className="table"><div className="tr"><span><b>{name}</b> <span className="chip good">This device</span></span><span className="small muted">active now</span><span /></div></div>
     <p className="small muted">Supabase does not expose a per-device session list to the browser, so other devices are not listed. You can end every other session at once:</p>
     <button className="btn sm" disabled={!cloud} onClick={async () => { const { error } = await createClient().auth.signOut({ scope: 'others' }); toast(error ? error.message : 'Signed out of all other devices', error ? 'err' : 'ok'); }}>Sign out other devices</button>
-    {!cloud && <p className="small muted">Needs Supabase auth (not available in preview mode).</p>}</section>;
+    {!cloud && <p className="small muted">Sign in to use this.</p>}</section>;
 }

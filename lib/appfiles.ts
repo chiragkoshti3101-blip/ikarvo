@@ -51,8 +51,8 @@ export function zip(files: AppFile[]): Blob {
 }
 
 /** Project types the builder can produce. */
-export type Kind = 'web' | 'mobile' | 'site';
-export const KINDS: Kind[] = ['web', 'mobile', 'site'];
+export type Kind = 'landing' | 'site' | 'web' | 'mobile';
+export const KINDS: Kind[] = ['landing', 'site', 'web', 'mobile'];
 
 /** Expo preview: App.js is compiled in the browser with Babel and rendered through react-native-web (esm.sh), inside a sandboxed iframe. */
 export function mobileDoc(files: AppFile[]) {

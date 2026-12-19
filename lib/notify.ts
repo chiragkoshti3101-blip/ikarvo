@@ -1,5 +1,5 @@
 import 'server-only';
-import { envValue } from '@/lib/env';
+import { cred as envValue } from '@/lib/byo';
 export const NOTIFY = {
   telegram: { label: 'Telegram', keys: ['TELEGRAM_BOT_TOKEN', 'TELEGRAM_CHAT_ID'] },
   whatsapp: { label: 'WhatsApp (Cloud API)', keys: ['WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_TO'] },

@@ -1,23 +1,73 @@
+import { dropConn } from '@/lib/conn';
 import { NextResponse } from 'next/server';
 import { requireActor } from '@/lib/auth';
-import { githubSession, slugify } from '@/lib/integrations';
+import { githubToken, slugify } from '@/lib/integrations';
 import { featureStatus } from '@/lib/env';
-import { fail, readJson, str } from '@/lib/http';
+import { readJson, str } from '@/lib/http';
+import { scrub } from '@/lib/publishers';
+import { withActorCreds } from '@/lib/byo';
 export const runtime = 'nodejs';
-// Commits a Markdown article into an existing repo (e.g. a Next/Astro/Hugo blog's content folder).
+
+type GhJson = { message?: string; default_branch?: string; object?: { sha?: string }; content?: { sha?: string; html_url?: string }; commit?: { sha?: string }; number?: number; html_url?: string };
+
+/**
+ * Commits a Markdown article into an existing repo (e.g. a Next/Astro/Hugo blog's content
+ * folder). With `pr: true` it pushes a branch and opens a pull request instead, which is the
+ * SEO fix-PR flow. Never claims success without a commit sha (or PR url).
+ */
 export async function POST(req: Request) {
   const actor = await requireActor(); if (actor instanceof NextResponse) return actor;
-  const f = featureStatus().github; if (!f.ok) return fail(503, `GitHub is not configured. Add ${f.missing.join(', ')}.`, f.missing);
-  const s = await githubSession(); if (!s) return fail(401, 'Connect your GitHub account first (Integrations).');
-  const b = await readJson(req); const repo = str(b?.repo, 140); const content = str(b?.content, 500000);
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return fail(400, 'Repository must look like owner/name.');
-  const dir = str(b?.dir, 120).replace(/^\/+|\/+$/g, '') || 'content/blog'; if (dir.includes('..')) return fail(400, 'Invalid folder.');
-  const path = `${dir}/${slugify(str(b?.slug, 100) || 'post')}.md`;
+  const b = await readJson(req);
+  const repo = str(b?.repo, 140);
+  const content = str(b?.content, 500000);
+  const slug = slugify(str(b?.slug, 100) || 'post');
+  const dir = str(b?.dir, 120).replace(/^\/+|\/+$/g, '') || 'content/blog';
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return NextResponse.json({ ok: false, code: 'invalid', error: 'Repository must look like owner/name.' }, { status: 400 });
+  if (!content.trim()) return NextResponse.json({ ok: false, code: 'invalid', error: 'Nothing to commit. Generate the article first.' }, { status: 400 });
+  if (dir.includes('..')) return NextResponse.json({ ok: false, code: 'invalid', error: 'Invalid folder.' }, { status: 400 });
+  const path = `${dir}/${slug}.md`;
+  const copy = { text: content, markdown: content, title: path, target: repo, note: 'Commit this Markdown into the content folder, or paste it into your CMS.' };
+
+  const f = featureStatus().github;
+  if (!f.ok) return NextResponse.json({ ok: false, code: 'needs_keys', missing: f.missing, detail: `GitHub push is not configured. Add ${f.missing.join(', ')} to enable it — the Markdown is included so you can commit it yourself.`, copy, export: 'markdown' });
+
+  const s = await withActorCreds(actor, () => githubToken());
+  if (!s) return NextResponse.json({ ok: false, code: 'not_connected', missing: [], detail: 'Connect your GitHub account first (Integrations). The Markdown is included so you can commit it manually.', copy, export: 'markdown' });
+
   const h = { Authorization: `Bearer ${s.token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'ikarvo' };
+  const upstream = async (r: Response, label: string) => {
+    const d = (await r.json().catch(() => ({}))) as GhJson;
+    if (r.status === 401) { await dropConn('kx_gh'); return NextResponse.json({ ok: false, code: 'not_connected', missing: [], detail: 'GitHub revoked this token. Reconnect GitHub in Integrations; the Markdown is included so nothing is lost.', copy, export: 'markdown' }); }
+    return NextResponse.json({ ok: false, code: 'upstream_error', detail: `GitHub ${label} failed (${r.status}): ${scrub(d.message ?? String(r.status))}` }, { status: 502 });
+  };
+
+  if (b?.pr === true) {
+    const meta = await fetch(`https://api.github.com/repos/${repo}`, { headers: h, cache: 'no-store' });
+    if (!meta.ok) return upstream(meta, 'repository lookup');
+    const metaJson = (await meta.json().catch(() => ({}))) as GhJson;
+    const base = metaJson.default_branch || 'main';
+    const ref = await fetch(`https://api.github.com/repos/${repo}/git/ref/heads/${encodeURIComponent(base)}`, { headers: h, cache: 'no-store' });
+    if (!ref.ok) return upstream(ref, 'branch lookup');
+    const refJson = (await ref.json().catch(() => ({}))) as GhJson;
+    const baseSha = refJson.object?.sha;
+    if (!baseSha) return NextResponse.json({ ok: false, code: 'upstream_error', detail: 'GitHub did not return the base commit for the default branch.' }, { status: 502 });
+    const branch = `ikarvo-seo-${slug}-${Date.now().toString(36)}`;
+    const branchRes = await fetch(`https://api.github.com/repos/${repo}/git/refs`, { method: 'POST', headers: h, body: JSON.stringify({ ref: `refs/heads/${branch}`, sha: baseSha }) });
+    if (!branchRes.ok) return upstream(branchRes, 'branch creation');
+    const put = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, { method: 'PUT', headers: h, body: JSON.stringify({ message: `Add article: ${path}`, content: Buffer.from(content).toString('base64'), branch }) });
+    if (!put.ok) return upstream(put, 'commit');
+    const prRes = await fetch(`https://api.github.com/repos/${repo}/pulls`, { method: 'POST', headers: h, body: JSON.stringify({ title: `Add article: ${slug}`, head: branch, base, body: 'Generated by Ikarvo. Review before merging.' }) });
+    if (!prRes.ok) return upstream(prRes, 'pull request');
+    const pr = (await prRes.json().catch(() => ({}))) as GhJson;
+    if (!pr.html_url) return NextResponse.json({ ok: false, code: 'upstream_error', detail: 'GitHub created the pull request but returned no URL. Check the repository before retrying.' }, { status: 502 });
+    return NextResponse.json({ ok: true, id: String(pr.number ?? branch), url: pr.html_url, branch, path });
+  }
+
   const existing = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, { headers: h, cache: 'no-store' }).then(r => r.ok ? r.json() : null);
   const r = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, { method: 'PUT', headers: h, body: JSON.stringify({ message: `Add article: ${path}`, content: Buffer.from(content).toString('base64'), ...(existing?.sha ? { sha: existing.sha } : {}) }) });
-  const d = await r.json().catch(() => ({}));
-  if (r.status === 401) { const x = fail(401, 'GitHub revoked this token. Reconnect GitHub in Integrations.'); x.cookies.delete('kx_gh'); return x; }
-  if (!r.ok) return fail(r.status, `GitHub error: ${d?.message ?? r.status}`);
-  return NextResponse.json({ url: d.content?.html_url, path });
+  if (!r.ok) return upstream(r, 'commit');
+  const d = (await r.json().catch(() => ({}))) as GhJson;
+  const id = d.content?.sha ?? d.commit?.sha;
+  if (!id) return NextResponse.json({ ok: false, code: 'upstream_error', detail: 'GitHub accepted the commit but returned no commit id. Check the repository before retrying.' }, { status: 502 });
+  return NextResponse.json({ ok: true, id, url: d.content?.html_url ?? null, path });
 }

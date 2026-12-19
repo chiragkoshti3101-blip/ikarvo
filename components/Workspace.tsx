@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Icon from './Icon';
 import { WsProvider, ErrorNote } from './ws';
-import { api, ApiError, type Status } from '@/lib/client/api';
+import { api, type Status } from '@/lib/client/api';
 import { cloudStore, localStore, setActiveWorkspace, WS_KEY } from '@/lib/client/store';
 import { createClient } from '@/lib/supabase/client';
 import BuildStudio from './BuildStudio';
@@ -48,7 +48,7 @@ function Shell({ status, email, mode, shared, active }: { status: Status; email:
         <Link href="/" className="wordmark">Ikar<em>vo</em></Link>
         <button className="side-k" onClick={() => setK(true)} aria-label="Open command menu (Ctrl+K)"><Icon name="search" /><span>Search or jump…</span><kbd>⌘K</kbd></button>
         <nav aria-label="Workspace">{NAV.map(n => <button key={n.id} className={view === n.id ? 'on' : ''} aria-current={view === n.id ? 'page' : undefined} onClick={() => go(n.id)}><Icon name={n.icon} />{n.label}</button>)}</nav>
-        <div className="side-mobile-tools"><ThemeToggle /></div>
+        <div className="side-mobile-tools"><ThemeToggle />{mode === 'cloud' && <button className="btn ghost sm icon" title="Sign out" aria-label="Sign out" onClick={async () => { await createClient().auth.signOut(); location.href = '/'; }}><Icon name="logout" /></button>}</div>
         <div className="side-foot">
           <div className="side-tools"><ThemeToggle /><span className="small muted">Theme</span></div>
           <CreditsPill onOpen={() => go('settings', 'credits')} onTour={() => { localStorage.setItem('ikarvo:tourNow', '1'); window.dispatchEvent(new Event('ikarvo:tour')); go('home'); }} />
@@ -77,67 +77,57 @@ function Boot() {
     <div className="boot-main"><span className="sk sk-line" style={{ width: 70 }} /><span className="sk sk-title" /><span className="sk sk-line" style={{ width: '55%' }} /><div className="boot-grid">{Array.from({ length: 6 }, (_, i) => <span key={i} className="sk sk-card" />)}</div></div></div>;
 }
 
-function GoogleMark() {
-  return <svg width="17" height="17" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
-    <path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.5l6.7-6.7C35.6 2.5 30.2 0 24 0 14.6 0 6.5 5.4 2.6 13.2l7.8 6.1C12.3 13.2 17.7 9.5 24 9.5Z" />
-    <path fill="#4285F4" d="M46.1 24.5c0-1.6-.1-2.8-.4-4.1H24v8.1h12.5c-.3 2.1-1.6 5.2-4.7 7.3l7.6 5.9c4.5-4.1 6.7-10.2 6.7-17.2Z" />
-    <path fill="#FBBC05" d="M10.4 28.7a14.6 14.6 0 0 1 0-9.4l-7.8-6.1a24 24 0 0 0 0 21.6l7.8-6.1Z" />
-    <path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.9l-7.6-5.9c-2 1.4-4.8 2.5-8.3 2.5-6.3 0-11.7-3.7-13.6-9.9l-7.8 6.1C6.5 42.6 14.6 48 24 48Z" />
-  </svg>;
-}
-
 function AuthForm() {
-  const [mode, setMode] = useState<'in' | 'up' | 'reset'>('in'); const [email, setEmail] = useState(''); const [pw, setPw] = useState('');
-  const [busy, setBusy] = useState(false); const [googleBusy, setGoogleBusy] = useState(false);
-  const [google, setGoogle] = useState(false);
-  const [msg, setMsg] = useState(''); const [error, setError] = useState<unknown>(null);
-  useEffect(() => {
-    // Provider errors come back on /app?authError=… (see app/auth/callback).
-    const params = new URLSearchParams(location.search); const code = params.get('authError');
-    if (code) {
-      setError(new Error(code === 'access_denied' ? 'Google sign-in was cancelled. Try again, or use your email.' : 'We could not finish signing you in with Google. Try again, or use your email.'));
-      params.delete('authError'); const qs = params.toString();
-      history.replaceState(null, '', `${location.pathname}${qs ? `?${qs}` : ''}`);
-    }
-    // Only offer Google when the provider is switched on for this Supabase project.
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL; const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
-    if (!url || !key) return;
-    let live = true;
-    fetch(`${url}/auth/v1/settings`, { headers: { apikey: key } })
-      .then(r => (r.ok ? r.json() : null))
-      .then((s: { external?: { google?: boolean } } | null) => { if (live) setGoogle(!!s?.external?.google); })
-      .catch(() => { if (live) setGoogle(false); });
-    return () => { live = false; };
-  }, []);
-  async function withGoogle() {
-    setError(null); setMsg(''); setGoogleBusy(true);
-    try {
-      const { error } = await createClient().auth.signInWithOAuth({ provider: 'google', options: { redirectTo: `${location.origin}/auth/callback?next=/app`, queryParams: { prompt: 'select_account' } } });
-      if (error) throw error;
-    } catch (err) { setError(err); setGoogleBusy(false); }
-  }
+  const [mode, setMode] = useState<'in' | 'up' | 'reset' | 'magic'>('in'); const [email, setEmail] = useState(''); const [pw, setPw] = useState('');
+  const [busy, setBusy] = useState(false); const [msg, setMsg] = useState(''); const [error, setError] = useState<unknown>(null);
+  useEffect(() => { const q = new URLSearchParams(location.search); const m = q.get('mode'); if (m === 'up' || m === 'signup') setMode('up'); else if (m === 'reset' || m === 'forgot') setMode('reset'); else if (m === 'magic') setMode('magic');
+    if (q.get('authError')) setError(new Error('That link has expired or was already used. If you just confirmed your email, sign in below. Otherwise, request a new link.')); }, []);
   async function submit(e: FormEvent) {
     e.preventDefault(); setBusy(true); setError(null); setMsg('');
-    const sb = createClient(); const redirect = `${location.origin}/auth/callback?next=/app`;
+    const sb = createClient(); const redirect = `${location.origin}/auth/callback?next=${encodeURIComponent(mode === 'reset' ? '/app?reset=1' : '/app')}`;
     try {
-      if (mode === 'reset') { const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: redirect }); if (error) throw error; setMsg('If that address has an account, a reset link is on its way.'); }
-      else if (mode === 'up') { const { data, error } = await sb.auth.signUp({ email, password: pw, options: { emailRedirectTo: redirect } }); if (error) throw error; if (!data.session) setMsg('Check your inbox to confirm your address.'); }
-      else { const { error } = await sb.auth.signInWithPassword({ email, password: pw }); if (error) throw error; location.reload(); }
+      if (mode === 'reset') { const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: redirect }); if (error) throw error; setMsg(`Check your inbox. If ${email} has an account, we just sent a password reset link. Open it in this browser to choose a new password.`); }
+      else if (mode === 'magic') { const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: redirect, shouldCreateUser: false } }); if (error && !/signups? not allowed|not found/i.test(error.message)) throw error; setMsg(`Check your inbox. If ${email} has an account, we just sent a sign-in link. Open it in this browser.`); }
+      else if (mode === 'up') { const { data, error } = await sb.auth.signUp({ email, password: pw, options: { emailRedirectTo: redirect } }); if (error) throw error;
+        // Supabase returns a fake success (no identities, no email sent) when the address is already registered.
+        if (!data.session && data.user && (data.user.identities?.length ?? 0) === 0) throw new Error('An account with this email already exists. Sign in instead, or use “Forgot password?” to reset it.');
+        if (!data.session) setMsg(`Almost there. We sent a confirmation link to ${email}. Open it to activate your account.`); else location.href = '/app'; }
+      else { const { error } = await sb.auth.signInWithPassword({ email, password: pw });
+        if (error) throw new Error(/confirm/i.test(error.message) ? 'Please confirm your email first. Check your inbox for the link.' : /invalid/i.test(error.message) ? 'That email and password don’t match. Try again or reset your password.' : error.message);
+        location.href = '/app'; }
     } catch (err) { setError(err); } finally { setBusy(false); }
   }
   return <div className="auth"><div className="auth-art"><Link href="/" className="wordmark lg">Ikar<em>vo</em></Link><div><p className="display">Build it, ship it, sell it. From one brief.</p><ul><li><b>01</b>Prompt to a working app, live in minutes</li><li><b>02</b>Push to GitHub, deploy to Vercel</li><li><b>03</b>UGC and motion ads, Meta campaigns</li><li><b>04</b>An AI CMO that writes the launch</li></ul></div><span className="small" style={{ color: '#9f988a', position: 'relative', zIndex: 1 }}>© Ikarvo</span></div>
-    <form className="auth-card" onSubmit={submit}><h1>{mode === 'up' ? 'Create your account' : mode === 'reset' ? 'Reset password' : 'Welcome back'}</h1><p className="auth-sub">{mode === 'up' ? 'Free to start. No card needed.' : mode === 'reset' ? 'We’ll email you a secure link.' : 'Sign in to your workspace.'}</p>
-      {google && mode !== 'reset' && <><button type="button" className="btn auth-google" onClick={withGoogle} disabled={busy || googleBusy}><GoogleMark />{googleBusy ? 'Opening Google…' : 'Continue with Google'}</button><div className="auth-sep"><span>or</span></div></>}
+    <form className="auth-card" onSubmit={submit}><h1>{mode === 'up' ? 'Create your account' : mode === 'reset' ? 'Reset your password' : mode === 'magic' ? 'Sign in with a link' : 'Welcome back'}</h1><p className="auth-sub">{mode === 'up' ? 'Free to start. No card needed.' : mode === 'reset' ? 'Enter your email and we’ll send you a link to set a new password.' : mode === 'magic' ? 'Enter your email and we’ll send you a one-time sign-in link.' : 'Sign in to your workspace.'}</p>
       <label className="label">Email<input className="input" type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} /></label>
-      {mode !== 'reset' && <label className="label">Password<input className="input" type="password" required minLength={8} autoComplete={mode === 'up' ? 'new-password' : 'current-password'} value={pw} onChange={e => setPw(e.target.value)} /></label>}
-      <button className="btn primary wide" disabled={busy}>{busy ? <><span className="spin" aria-hidden />One moment…</> : mode === 'up' ? 'Create account' : mode === 'reset' ? 'Send reset link' : 'Sign in'}</button>
-      {msg && <p className="small ok-text">{msg}</p>}<ErrorNote error={error} />
-      <div className="row between small"><button type="button" className="link" onClick={() => setMode(mode === 'up' ? 'in' : 'up')}>{mode === 'up' ? 'Have an account? Sign in' : 'New here? Create an account'}</button>
-        {mode === 'in' && <button type="button" className="link" onClick={() => setMode('reset')}>Forgot password?</button>}</div>
+      {(mode === 'in' || mode === 'up') && <label className="label">Password<input className="input" type="password" required minLength={8} placeholder={mode === 'up' ? 'At least 8 characters' : undefined} autoComplete={mode === 'up' ? 'new-password' : 'current-password'} value={pw} onChange={e => setPw(e.target.value)} /></label>}
+      {mode === 'in' && <div className="auth-forgot"><button type="button" className="link" onClick={() => { setMode('reset'); setMsg(''); setError(null); }}>Forgot password?</button></div>}
+      <button className="btn primary wide" disabled={busy}>{busy ? <><span className="spin" aria-hidden />One moment…</> : mode === 'up' ? 'Create account' : mode === 'reset' ? 'Send reset link' : mode === 'magic' ? 'Email me a sign-in link' : 'Sign in'}</button>
+      {mode === 'in' && <><div className="auth-or" aria-hidden><span>or</span></div><button type="button" className="btn wide" onClick={() => { setMode('magic'); setMsg(''); setError(null); }}>Email me a sign-in link</button></>}
+      {msg && <p className="auth-ok" role="status">{msg}</p>}<ErrorNote error={error} />
+      <div className="row between small"><button type="button" className="link" onClick={() => { setMode(mode === 'in' ? 'up' : 'in'); setMsg(''); setError(null); }}>{mode === 'in' ? 'New here? Create an account' : 'Have an account? Sign in'}</button></div>
+      <p className="small muted" style={{ marginTop: 12, lineHeight: 1.5 }}>By continuing you agree to Ikarvo&rsquo;s <Link href="/legal/terms">Terms of Use</Link> and <Link href="/legal/privacy">Privacy Policy</Link>.</p>
     </form></div>;
 }
 
+function NewPassword({ onDone }: { onDone: () => void }) {
+  const [pw, setPw] = useState(''); const [pw2, setPw2] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState<unknown>(null);
+  async function submit(e: FormEvent) {
+    e.preventDefault(); setError(null);
+    if (pw !== pw2) { setError(new Error('Passwords don’t match.')); return; }
+    setBusy(true);
+    try { const { error } = await createClient().auth.updateUser({ password: pw }); if (error) throw error; history.replaceState(null, '', '/app'); onDone(); }
+    catch (err) { setError(err); } finally { setBusy(false); }
+  }
+  return <div className="fullcenter"><form className="auth-card" onSubmit={submit}><h1>Choose a new password</h1><p className="auth-sub">You’re signed in. Set a new password to finish resetting it.</p>
+    <label className="label">New password<input className="input" type="password" required minLength={8} autoComplete="new-password" value={pw} onChange={e => setPw(e.target.value)} /></label>
+    <label className="label">Confirm new password<input className="input" type="password" required minLength={8} autoComplete="new-password" value={pw2} onChange={e => setPw2(e.target.value)} /></label>
+    <button className="btn primary wide" disabled={busy}>{busy ? <><span className="spin" aria-hidden />Saving…</> : 'Save password'}</button><ErrorNote error={error} /></form></div>;
+}
+
 export default function Workspace() {
+  const [reset, setReset] = useState(false);
+  useEffect(() => { if (new URLSearchParams(location.search).get('reset') === '1') setReset(true); }, []);
   const [shared, setShared] = useState<Shared[] | null>(null); const [active, setActive] = useState<string | null>(null);
   const [status, setStatus] = useState<Status | null>(null); const [email, setEmail] = useState<string | null>(null); const [err, setErr] = useState<unknown>(null);
   useEffect(() => {
@@ -146,24 +136,16 @@ export default function Workspace() {
       if (s.preview) { setShared([]); setEmail('preview@local'); return; }
       if (!s.supabase.ok) return;
       const sb = createClient(); const { data } = await sb.auth.getUser();
-      if (data.user) {
-        let workspaces: Shared[] = [];
-        try { workspaces = (await api<{ workspaces: Shared[] }>('/api/team')).workspaces; }
-        catch (e) {
-          // A stored token can outlive its account (deleted or revoked). Drop it rather than render a shell that cannot load data.
-          if (e instanceof ApiError && e.status === 401) { await sb.auth.signOut().catch(() => {}); localStorage.removeItem(WS_KEY); setActiveWorkspace(null); setActive(null); setShared([]); setEmail(''); return; }
-        }
-        const want = localStorage.getItem(WS_KEY);
-        const ok = workspaces.find(w => w.owner === want) ? want : null; if (!ok) localStorage.removeItem(WS_KEY);
-        setActiveWorkspace(ok); setActive(ok); setShared(workspaces);
-      } else setShared([]);
+      if (data.user) { const t = await api<{ workspaces: Shared[] }>('/api/team').catch(() => ({ workspaces: [] as Shared[] })); const want = localStorage.getItem(WS_KEY);
+        const ok = t.workspaces.find(w => w.owner === want) ? want : null; if (!ok) localStorage.removeItem(WS_KEY); setActiveWorkspace(ok); setActive(ok); setShared(t.workspaces); } else setShared([]);
       setEmail(data.user?.email ?? '');
       sb.auth.onAuthStateChange((_e: string, sess: { user?: { email?: string } } | null) => setEmail(sess?.user?.email ?? ''));
     }).catch(setErr);
   }, []);
   if (err) return <div className="fullcenter"><ErrorNote error={err} /></div>;
   if (!status || ((email === null || shared === null) && (status.preview || status.supabase.ok))) return <Boot />;
-  if (!status.preview && !status.supabase.ok) return <div className="fullcenter"><div className="auth-card"><h1>Connect a backend</h1><p className="muted">Add your Supabase project keys to <code>.env.local</code> and restart. To look around without a backend, set <code>PREVIEW_MODE=1</code> (development only).</p><div className="envs">{status.supabase.missing.map(k => <code key={k}>{k}</code>)}</div></div></div>;
+  if (!status.preview && !status.supabase.ok) return <div className="fullcenter"><div className="auth-card"><h1>We&rsquo;ll be right back</h1><p className="muted">Sign-in is temporarily unavailable. Please try again in a few minutes.</p><Link href="/" className="btn ghost">Back to home</Link></div></div>;
   if (!status.preview && !email) return <AuthForm />;
+  if (reset && !status.preview) return <NewPassword onDone={() => setReset(false)} />;
   return <Suspense><Shell status={status} email={email || ''} mode={status.preview ? 'local' : 'cloud'} shared={shared ?? []} active={active} /></Suspense>;
 }

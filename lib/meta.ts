@@ -6,6 +6,7 @@ import { envValue as v } from '@/lib/env';
 import { seal, unseal, cookieOpts } from '@/lib/seal';
 import { fail } from '@/lib/http';
 import { requireActor, type Actor } from '@/lib/auth';
+import { appCred } from '@/lib/appcreds';
 
 /**
  * Meta Marketing API (Graph API) client for the Meta Ads integration.
@@ -24,13 +25,16 @@ export const graphUrl = (path: string) => `${graphBase()}/${GV()}/${path.replace
 export type MetaConn = { token: string; expiresAt?: string | null; scopes: string[]; userId: string; userName: string;
   adAccountId?: string | null; adAccountName?: string | null; currency?: string | null; pageId?: string | null; pageName?: string | null; source: 'oauth' | 'env' };
 
-/** Returns the exact missing app variables (META_APP_ID, META_APP_SECRET, SESSION_SECRET). */
-export const metaAppMissing = () => ['META_APP_ID', 'META_APP_SECRET', 'SESSION_SECRET'].filter(k => !v(k));
+const META_APP_KEYS = ['META_APP_ID', 'META_APP_SECRET', 'SESSION_SECRET'];
+/** Exact app variables still missing after stored owner app credentials + env (synchronous, env-only callers). */
+export const metaAppMissing = () => META_APP_KEYS.filter(k => !v(k));
+/** App credentials resolved from the owner's stored values first, then env. */
+export const metaAppMissingAsync = async () => { const out: string[] = []; for (const k of META_APP_KEYS) if (!(await appCred(k))) out.push(k); return out; };
 export const metaUnconfigured = (m = metaAppMissing()) => fail(503, `Meta Ads is not configured. Missing ${m.join(', ')}. Add ${m.length > 1 ? 'them' : 'it'} to .env.local and restart.`, m);
 
 export class MetaError extends Error { constructor(message: string, public status = 502, public code?: number, public setup?: string[]) { super(message); } }
 
-function proof(token: string) { const s = v('META_APP_SECRET'); return s ? createHmac('sha256', s).update(token).digest('hex') : ''; }
+async function proof(token: string) { const s = await appCred('META_APP_SECRET'); return s ? createHmac('sha256', s).update(token).digest('hex') : ''; }
 function enc(params: Record<string, unknown>) {
   const p = new URLSearchParams();
   for (const [k, x] of Object.entries(params)) if (x !== undefined && x !== null) p.set(k, typeof x === 'string' ? x : JSON.stringify(x));
@@ -39,7 +43,7 @@ function enc(params: Record<string, unknown>) {
 
 /** One Graph call. Errors carry Meta's own message, code and fbtrace_id; never a fabricated success. */
 export async function graph<T = Record<string, unknown>>(token: string, path: string, opts: { method?: 'GET' | 'POST' | 'DELETE'; params?: Record<string, unknown>; video?: boolean } = {}): Promise<T> {
-  const method = opts.method ?? 'GET'; const params = { ...opts.params, access_token: token, ...(proof(token) ? { appsecret_proof: proof(token) } : {}) };
+  const method = opts.method ?? 'GET'; const pf = await proof(token); const params = { ...opts.params, access_token: token, ...(pf ? { appsecret_proof: pf } : {}) };
   const base = opts.video ? `${videoBase()}/${GV()}/${path.replace(/^\/+/, '')}` : graphUrl(path);
   let r: Response;
   try {
@@ -57,7 +61,7 @@ export async function graph<T = Record<string, unknown>>(token: string, path: st
 }
 /** Multipart video upload to /act_{id}/advideos (the actual file bytes). */
 export async function uploadAdVideo(token: string, act: string, file: Blob, name: string) {
-  const f = new FormData(); f.set('access_token', token); if (proof(token)) f.set('appsecret_proof', proof(token)); f.set('source', file, name); f.set('name', name.slice(0, 250));
+  const f = new FormData(); f.set('access_token', token); const pf = await proof(token); if (pf) f.set('appsecret_proof', pf); f.set('source', file, name); f.set('name', name.slice(0, 250));
   const r = await fetch(`${videoBase()}/${GV()}/${act}/advideos`, { method: 'POST', body: f });
   const d = await r.json().catch(() => ({})); if (!r.ok || d.error) throw new MetaError(`Meta API: ${d?.error?.error_user_msg || d?.error?.message || `upload failed (${r.status})`}`, r.status === 413 ? 413 : 502);
   return d as { id: string };
@@ -76,6 +80,7 @@ export async function loadConn(actor: Actor): Promise<MetaConn | null> {
     const c = unseal<MetaConn>((await cookies()).get(COOKIE)?.value); if (c) return c;
   }
   // Single-owner fallback: a system-user token in env (same var Ad Studio delivery already uses).
+  if (actor.supabase) return null; // signed-in users only ever use their own Meta login
   const t = v('META_ADS_TOKEN'); if (!t) return null;
   const acct = v('META_AD_ACCOUNT_ID'); return { token: t, scopes: [], userId: 'env', userName: 'Server token (META_ADS_TOKEN)', adAccountId: acct ? `act_${acct.replace(/^act_/, '')}` : null, pageId: v('FACEBOOK_PAGE_ID') || null, source: 'env' };
 }
@@ -99,7 +104,7 @@ export type Ctx = { actor: Actor; conn: MetaConn; act: string };
 /** Auth + config + token + ad-account gate shared by every Meta route. Returns a 503 that names the exact variable. */
 export async function metaCtx(opts: { needAccount?: boolean } = {}): Promise<Ctx | NextResponse> {
   const actor = await requireActor(); if (actor instanceof NextResponse) return actor;
-  const miss = metaAppMissing(); if (miss.length) return metaUnconfigured(miss);
+  const miss = await metaAppMissingAsync(); if (miss.length) return metaUnconfigured(miss);
   let conn: MetaConn | null; try { conn = await loadConn(actor); } catch (e) { return metaFail(e); }
   if (!conn) return fail(503, 'No Meta access token for this workspace. Connect Meta Ads in Integrations (OAuth), or set META_ADS_TOKEN for a single-owner install.', ['META_ADS_TOKEN']);
   if (conn.expiresAt && new Date(conn.expiresAt).getTime() < Date.now()) return fail(401, 'Your Meta token has expired. Reconnect Meta Ads in Integrations.');
