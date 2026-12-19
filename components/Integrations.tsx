@@ -177,7 +177,17 @@ export default function Integrations() {
     load();
     try { setVerified(JSON.parse(localStorage.getItem(LS_KEY) || '{}') as Record<string, Verified>); } catch { /* no cache */ }
     const q = new URLSearchParams(location.search);
-    if (q.get('connected')) toast(`${q.get('connected')} connected`); if (q.get('error')) toast(`Connection failed (${q.get('error')})`, 'err');
+    if (q.get('connected')) toast(`${q.get('connected')} connected`);
+    const errCode = q.get('error');
+    if (errCode) {
+      const msg = /state/.test(errCode) ? 'Connection link expired or started on another domain/browser. Press Connect again.'
+        : /access_denied|declined/.test(errCode) ? 'Access was declined — no connection was saved. Press Connect to try again.'
+        : /signin/.test(errCode) ? 'Sign in to Ikarvo first, then reconnect.'
+        : /redirect/.test(errCode) ? 'Redirect URI mismatch — copy the exact URI from the row setup into the provider console.'
+        : `Connection failed (${errCode.slice(0, 80)}). Open the row setup and press Connect again.`;
+      setError(new Error(msg));
+    }
+    if (q.get('connected') || errCode) { q.delete('connected'); q.delete('error'); history.replaceState(null, '', `${location.pathname}${q.toString() ? `?${q}` : ''}`); }
   }, [toast]);
 
   useEffect(() => { if (!copied) return; const t = setTimeout(() => setCopied(''), 1600); return () => clearTimeout(t); }, [copied]);
