@@ -23,7 +23,7 @@ function need(keys: string[]) { return keys.filter(k => !v(k)); }
 export function featureStatus(): Record<FeatureKey, Feature> & { preview: boolean } {
   const supa = need(['NEXT_PUBLIC_SUPABASE_URL', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY']);
   const provider = aiProvider();
-  const ai = provider ? [] : ['AI_API_KEY'];
+  const ai = provider ? [] : ['AI_API_KEY or NVIDIA_API_KEY or INCEPTION_API_KEY or GEMINI_API_KEY'];
   const sessions = need(['SESSION_SECRET']);
   const gh = need(['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'SESSION_SECRET']);
   const vercelOAuth = need(['VERCEL_CLIENT_ID', 'VERCEL_CLIENT_SECRET', 'VERCEL_INTEGRATION_SLUG', 'SESSION_SECRET']);
@@ -46,7 +46,9 @@ export function featureStatus(): Record<FeatureKey, Feature> & { preview: boolea
     search: { ok: true, label: 'Web search (backlink finder)', missing: [], note: v('BRAVE_SEARCH_API_KEY') || v('SERPER_API_KEY') ? 'Paid search API' : 'Free public web search (add BRAVE_SEARCH_API_KEY for higher volume)' },
     youtube: { ok: !!v('YOUTUBE_API_KEY'), label: 'YouTube creator search', missing: need(['YOUTUBE_API_KEY']) },
     xsearch: { ok: !!v('X_BEARER_TOKEN'), label: 'X creator search', missing: need(['X_BEARER_TOKEN']) },
-    grounded: { ok: !!v('PERPLEXITY_API_KEY') || !!v('AI_API_KEY'), label: 'Search-grounded AI visibility', missing: v('PERPLEXITY_API_KEY') || v('AI_API_KEY') ? [] : ['AI_API_KEY'], note: v('PERPLEXITY_API_KEY') ? 'Perplexity Sonar' : 'OpenRouter :online' },
+    // Grounded visibility works on any configured provider: Perplexity Sonar, OpenRouter :online,
+    // or live web results fed to the model (NVIDIA NIM / Mercury / Gemini). See visibility route.
+    grounded: { ok: !!v('PERPLEXITY_API_KEY') || !!provider, label: 'Search-grounded AI visibility', missing: v('PERPLEXITY_API_KEY') || provider ? [] : ['PERPLEXITY_API_KEY or an AI provider key'], note: v('PERPLEXITY_API_KEY') ? 'Perplexity Sonar' : provider?.id === 'openrouter' ? 'OpenRouter :online' : provider ? `${provider.name} + live web search` : undefined },
     scheduler: { ok: !need(['CRON_SECRET', 'SCHEDULER_OWNER_USER_ID', 'SUPABASE_SERVICE_ROLE_KEY']).length, label: 'Scheduled publishing', missing: need(['CRON_SECRET', 'SCHEDULER_OWNER_USER_ID', 'SUPABASE_SERVICE_ROLE_KEY']), note: 'Runs /api/cron/publish daily on Vercel Cron (vercel.json).' },
     meta: { ok: !need(['META_APP_ID', 'META_APP_SECRET', 'SESSION_SECRET']).length, label: 'Meta Ads', missing: need(['META_APP_ID', 'META_APP_SECRET', 'SESSION_SECRET']) },
     media: { ok: replicate || fal, label: 'AI image & video', missing: replicate || fal ? [] : ['REPLICATE_API_TOKEN or FAL_KEY'], note: replicate ? 'Provider: Replicate' : fal ? 'Provider: fal' : undefined },

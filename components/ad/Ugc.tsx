@@ -85,7 +85,7 @@ export default function Ugc({ A, brand, ready, onCompose, seed }: { A: AssetApi;
       voice: !actorAsset && voice ? { asset: voice.asset, volume: 1 } : undefined, music: music ? { asset: music, volume: 0.22 } : undefined, avatar: actorAsset ? { asset: actorAsset, volume: 1 } : undefined,
       captions: { on: true, style: 'bold', words, estimated: actorAsset ? true : voice?.estimated ?? true } });
   }
-  const miss = (r?: { missing: string[] }) => r?.missing ?? [];
+  const miss = (r?: { missing: string[] }) => ready ? (r?.missing ?? []) : ['provider setup check'];
   const canCompose = script.trim().length > 10 && (voice || actorAsset || broll.length);
 
   return <div className="ugc">
@@ -113,12 +113,12 @@ export default function Ugc({ A, brand, ready, onCompose, seed }: { A: AssetApi;
         <div className="seg">{([['none', 'B-roll only'], ['provider', 'AI avatar'], ['upload', 'Upload creator video']] as [Actor, string][]).map(([k, l]) => <button key={k} className={actor === k ? 'on' : ''} onClick={() => setActor(k)}>{l}</button>)}</div>
         {actor === 'provider' && <>
           <div className="row wrap">{Object.entries(ready?.avatar ?? {}).map(([k, r]) => <button key={k} className={`prov ${prov === k ? 'on' : ''}`} onClick={() => setProv(k)}><b>{r.label}</b><Pill ok={!r.missing.length}>{r.missing.length ? 'Not set up' : 'Ready'}</Pill></button>)}</div>
-          {!!miss(ready?.avatar[prov]).length && <p className="small warn-text">{ready?.avatar[prov]?.label} avatars are coming soon.</p>}
+          {!!miss(ready?.avatar[prov]).length && <p className="small warn-text">Add {miss(ready?.avatar[prov]).join(', ')} to the server environment to use {ready?.avatar[prov]?.label}. Uploading a creator video always works.</p>}
           {(FAL_LIPSYNC.includes(prov) || prov === 'did') && <div className="row wrap">
             {prov !== 'did' ? <label className="btn ghost"><Icon name="upload" />{prov === 'latentsync' ? 'Presenter video (≤3 MB)' : 'Portrait image (≤3 MB)'}<input type="file" hidden accept={prov === 'latentsync' ? 'video/*' : 'image/*'} onChange={e => pickMedia(e.target.files?.[0])} /></label>
               : <span className="small muted">D-ID downloads the portrait, so paste a public https image URL below.</span>}
             {prov !== 'did' && prov !== 'latentsync' && <><input className="input" aria-label="Portrait prompt" value={hfPrompt} onChange={e => setHfPrompt(e.target.value)} />
-              <button className="btn ghost" disabled={!!busy || !!hf?.missing.length} title={hf?.missing.length ? 'Coming soon' : ''} onClick={hfPortrait}>{busy === 'media' ? <span className="spin" /> : <Icon name="spark" />}Generate portrait (Higgsfield)</button>
+              <button className="btn ghost" disabled={!!busy || !!hf?.missing.length} title={hf?.missing.length ? `Needs ${hf.missing.join(', ')}` : ''} onClick={hfPortrait}>{busy === 'media' ? <span className="spin" /> : <Icon name="spark" />}Generate portrait (Higgsfield)</button>
               {!!hf?.missing.length && <span className="small muted">Higgsfield needs {hf.missing.join(', ')}.</span>}</>}
             {media && <span className="chip ok">{media.name}</span>}
             <span className="small muted">{prov === 'did' ? 'Speaks the script with a Microsoft voice (DID_VOICE_ID).' : 'Lip-syncs to the voiceover from step 2. Audio must be under 30 s.'}</span></div>}
@@ -132,17 +132,17 @@ export default function Ugc({ A, brand, ready, onCompose, seed }: { A: AssetApi;
       <li className="ugc-step"><h3 className="h3"><span>4</span>B-roll from product images</h3>
         <div className="row"><label className="btn ghost"><Icon name="image" />Upload images or clips<input type="file" hidden multiple accept="image/*,video/*" onChange={e => addBroll(e.target.files)} /></label>
           <input className="input" placeholder="Or describe a shot to generate (Replicate / fal)" value={gen} onChange={e => setGen(e.target.value)} />
-          <button className="btn" disabled={!!busy || gen.length < 5 || !!ready?.footage.missing.length} title={ready?.footage.missing.length ? 'Coming soon' : ''} onClick={genBroll}>{busy === 'gen' ? <span className="spin" /> : 'Generate'}</button></div>
+          <button className="btn" disabled={!!busy || gen.length < 5 || !!ready?.footage.missing.length} title={ready?.footage.missing.length ? `Needs ${ready.footage.missing.join(', ')}` : ''} onClick={genBroll}>{busy === 'gen' ? <span className="spin" /> : 'Generate'}</button></div>
         {!!ready?.footage.missing.length && <p className="small muted">Generation needs {ready.footage.missing.join(', ')}. Uploads always work.</p>}
         {!!broll.length && <div className="broll">{broll.map(id => { const a = A.assets.get(id); return a && <div key={id} className="br">{a.kind === 'video' ? <video src={a.url} muted /> : <img src={a.url} alt={a.name} />}<button aria-label="Remove" onClick={() => setBroll(b => b.filter(x => x !== id))}>×</button></div>; })}</div>}</li>
 
       <li className="ugc-step"><h3 className="h3"><span>5</span>Captions &amp; music</h3>
         <div className="row wrap">{Object.entries(ready?.captions ?? {}).map(([k, r]) => <button key={k} className={`prov ${capProv === k ? 'on' : ''}`} onClick={() => setCapProv(k)}><b>{r.label}</b><Pill ok={!r.missing.length}>{r.missing.length ? 'Not set up' : 'Ready'}</Pill></button>)}</div>
-        {!!miss(ready?.captions?.[capProv]).length && <p className="small warn-text">Auto-captions with this provider are coming soon.</p>}
+        {!!miss(ready?.captions?.[capProv]).length && <p className="small warn-text">Add {miss(ready?.captions?.[capProv]).join(', ')} to the server environment for {ready?.captions?.[capProv]?.label} captions. Estimated captions still work.</p>}
         <div className="row"><button className="btn" disabled={!!busy || !voice || !!miss(ready?.captions?.[capProv]).length} onClick={retime}>{busy === 'cap' ? <span className="spin" /> : <Icon name="doc" />}Time captions from the audio</button>
           <span className="small muted">{voice ? (voice.estimated ? 'Captions are estimated from word count until you run this.' : 'Captions use measured word timings.') : 'Needs a voiceover.'}</span></div>
         <div className="row wrap">{Object.entries(ready?.music ?? {}).map(([k, r]) => <button key={k} className={`prov ${musProv === k ? 'on' : ''}`} onClick={() => setMusProv(k)}><b>{r.label}</b><Pill ok={!r.missing.length}>{r.missing.length ? 'Not set up' : 'Ready'}</Pill></button>)}</div>
-        {!!miss(ready?.music?.[musProv]).length && <p className="small warn-text">AI music with this provider is coming soon. You can upload a licensed track instead.</p>}
+        {!!miss(ready?.music?.[musProv]).length && <p className="small warn-text">Add {miss(ready?.music?.[musProv]).join(', ')} to the server environment for {ready?.music?.[musProv]?.label} music. You can upload a licensed track instead.</p>}
         <div className="row"><input className="input" aria-label="Music prompt" value={musicPrompt} onChange={e => setMusicPrompt(e.target.value)} />
           <button className="btn" disabled={!!busy || !!miss(ready?.music?.[musProv]).length} onClick={makeMusic}>{busy === 'music' ? <span className="spin" /> : <Icon name="spark" />}Generate bed</button>
           <label className="btn ghost"><Icon name="upload" />Upload track<input type="file" hidden accept="audio/*" onChange={e => uploadMusic(e.target.files?.[0])} /></label></div>

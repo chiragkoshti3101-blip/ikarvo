@@ -15,6 +15,7 @@ import { sanitize } from '@/lib/publicStatus';
 import { requireActor, type Actor } from '@/lib/auth';
 import { appCredsMissing, appCredsState } from '@/lib/appcreds';
 import { byoState, withActorCreds } from '@/lib/byo';
+import { CHANNEL_OAUTH, oauthStatus } from '@/lib/oauth';
 export const dynamic = 'force-dynamic'; export const runtime = 'nodejs'; export const maxDuration = 30;
 
 /**
@@ -69,17 +70,18 @@ async function build(actor: Actor, origin: string) {
   }
 
   const pub = publisherStatus(); const xm = xMode();
+  const oauth = await oauthStatus(actor, origin).catch(() => null);
   const warn: Record<string, string> = {};
-  if (xm === 'oauth2') warn.x = 'X_ACCESS_TOKEN looks like an OAuth 2.0 user token, which expires after 2 hours. Add X_API_KEY, X_API_SECRET and X_ACCESS_SECRET to use non-expiring OAuth 1.0a keys.';
+  if (xm === 'oauth2' && !oauth?.x.connected) warn.x = 'X_ACCESS_TOKEN looks like an OAuth 2.0 user token, which expires after 2 hours. Add X_API_KEY, X_API_SECRET and X_ACCESS_SECRET to use non-expiring OAuth 1.0a keys.';
   if (envValue('TIKTOK_ACCESS_TOKEN') && !envValue('TIKTOK_REFRESH_TOKEN')) warn.tiktok = 'TikTok access tokens expire after 24 hours. Set TIKTOK_CLIENT_KEY, TIKTOK_CLIENT_SECRET and TIKTOK_REFRESH_TOKEN for automatic refresh.';
-  if (pub.social.linkedin?.ok) warn.linkedin = 'LinkedIn member tokens last 60 days and cannot be refreshed without partner access. Re-issue LINKEDIN_ACCESS_TOKEN before it expires.';
+  if (pub.social.linkedin?.ok && !oauth?.linkedin.connected) warn.linkedin = 'LinkedIn member tokens last 60 days and cannot be refreshed without partner access. Re-issue LINKEDIN_ACCESS_TOKEN before it expires.';
   if (pub.cms.medium?.ok) warn.medium = 'Medium no longer issues new integration tokens; existing tokens still work.';
   if (envValue('LINKEDIN_API_VERSION') && Number(envValue('LINKEDIN_API_VERSION')) < 202511) warn.linkedinVersion = `LINKEDIN_API_VERSION=${envValue('LINKEDIN_API_VERSION')} is sunset. Remove it to use 202610.`;
 
   /** Exact missing env keys per integration row (row ids match lib/setup.ts). */
   const missing: Record<string, string[]> = {
     github: f.github.missing, vercel: f.vercel.missing,
-    ai: f.ai.ok ? [] : ['INCEPTION_API_KEY'],
+    ai: f.ai.ok ? [] : ['NVIDIA_API_KEY'],
     stripe: f.stripe.missing,
     google: f.google.missing, youtubeUpload: f.google.missing,
     pagespeed: [], grounded: f.grounded.ok ? [] : ['PERPLEXITY_API_KEY'],
@@ -94,6 +96,19 @@ async function build(actor: Actor, origin: string) {
     meta: f.meta.missing,
   };
 
+  // One-click OAuth: a connected grant clears the row; a registered app with no grant yet
+  // is "Configured" (press Connect); an unregistered app reports the exact app-credential
+  // env names instead of the old per-user token names. Env/BYO tokens still count.
+  if (oauth) {
+    for (const [channel, provider] of Object.entries(CHANNEL_OAUTH)) {
+      const st = oauth[provider];
+      if (st.connected || pub.social[channel]?.ok) missing[`social:${channel}`] = [];
+      else if (st.configured) missing[`social:${channel}`] = [];
+      else missing[`social:${channel}`] = st.missing;
+    }
+    if (oauth.tiktok.connected) missing['video:tiktok'] = [];
+  }
+
   /** Account/engine labels for rows that are configured but have no token to verify. */
   const hints: Record<string, string> = {};
   const src = searchSource();
@@ -102,6 +117,11 @@ async function build(actor: Actor, origin: string) {
   if (f.media.ok) hints.media = envValue('REPLICATE_API_TOKEN') ? 'Replicate' : envValue('FAL_KEY') ? 'fal' : '';
   if (xm) hints.x = xm === 'oauth1' ? 'OAuth 1.0a user keys' : 'OAuth 2.0 user token (expires in 2h)';
   if (pub.social.linkedin?.ok) hints['social:linkedin'] = 'Member token · no refresh available';
+  if (oauth) for (const [channel, provider] of Object.entries(CHANNEL_OAUTH)) {
+    const st = oauth[provider];
+    if (st.connected && st.account) hints[`social:${channel}`] = `Connected as ${st.account}`;
+    else if (st.expired) hints[`social:${channel}`] = 'Connection expired — reconnect';
+  }
 
   const base = sanitize({
     preview: f.preview, features: f, warn,
@@ -129,6 +149,8 @@ async function build(actor: Actor, origin: string) {
       app: await appCredsState(actor, origin),
       /** Per-workspace BYO credentials: which providers this actor already saved. */
       byo: await byoState(actor),
+      /** One-click social OAuth: configured/connected/account/scopes per provider, never tokens. */
+      oauth,
     },
   });
 }

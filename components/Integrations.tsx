@@ -13,13 +13,15 @@ type AppProv = { provider: 'google' | 'meta' | 'vercel'; label: string; redirect
 type AppState = { owner: boolean; claimable: boolean; ownerEmail: string | null; storage: boolean; providers: AppProv[] };
 type ByoFieldMeta = { name: string; label: string; secret: boolean; url: boolean; optional: boolean; hint?: string };
 type ByoSchema = { id: string; label: string; note: string; atLeastOne: boolean; fields: ByoFieldMeta[] };
+type OAuthSt = { provider: string; label: string; configured: boolean; missing: string[]; connected: boolean; expired: boolean; account: string | null; scopes: string[]; expiresAt: string | null; connectUrl: string; redirectUri: string; console: string; review: string; pages?: { id: string; name: string; igUsername?: string }[]; pageId?: string | null };
+const CHANNEL_OAUTH: Record<string, string> = { x: 'x', linkedin: 'linkedin', threads: 'threads', facebook: 'meta-social', instagram: 'meta-social', tiktok: 'tiktok' };
 type S = {
   preview: boolean; features: Record<string, F>; warn: Record<string, string>;
   connections: { github: { configured: boolean; connected: boolean; login: string | null }; vercel: { configured: boolean; connected: boolean; source: string | null }; google: { configured: boolean; connected: boolean; youtube: boolean; error?: string } };
   publishers: { social: Record<string, M & { ok: boolean }>; cms: Record<string, M & { ok: boolean }> };
   notify: Record<string, M>; video: Record<string, M>; avatar: Record<string, M>; tts: Record<string, M>; pagespeed: { keyed: boolean };
   setup: { missing: Record<string, string[]>; hints: Record<string, string>; checks: Record<string, Check>; testable: string[]; configured: Record<string, boolean>;
-    app: AppState; byo: { saved: string[]; supported: string[]; schema: Record<string, ByoSchema> } };
+    app: AppState; byo: { saved: string[]; supported: string[]; schema: Record<string, ByoSchema> }; oauth?: Record<string, OAuthSt> | null };
 };
 type PillState = 'connected' | 'configured' | 'needs_keys';
 type Row = {
@@ -28,7 +30,7 @@ type Row = {
   connected?: boolean | null;
   /** Account or engine label for a configured row (e.g. "Serper · Google results"). */
   hint?: string; warn?: string;
-  configure?: ReactNode; extra?: ReactNode;
+  configure?: ReactNode; extra?: ReactNode; oauth?: OAuthSt;
 };
 type Verified = { account: string | null; at: number };
 
@@ -43,6 +45,7 @@ const ago = (ts: number) => {
 
 function pillOf(r: Row, check?: Check, owner = false): { state: PillState; label: string; cls: string } {
   if (check?.ok) return { state: 'connected', label: 'Connected', cls: 'on' };
+  if (r.connected === true && !check) return { state: 'connected', label: 'Connected', cls: 'on' };
   if ((r.missing ?? []).length) return { state: 'needs_keys', label: owner ? 'Needs setup' : 'Not enabled', cls: 'off' };
   // A configured provider whose credential exists is not green until a call proves it.
   return { state: 'configured', label: r.connected === false ? 'Configured' : 'Configured', cls: 'warn' };
@@ -189,6 +192,7 @@ export default function Integrations() {
   };
 
   const disconnect = async (p: string) => { setBusy(p); try { const r = await api<{ revoked?: boolean }>(`/api/${p}/disconnect`, {}); toast(`${p} disconnected${r.revoked ? ' and access revoked' : ''}`); load(); } catch (e) { setError(e); } finally { setBusy(''); } };
+  const selectPage = async (pageId: string) => { setBusy('meta-social'); try { await api('/api/oauth/meta-social/select', { pageId }); toast('Publishing Page updated'); load(); } catch (e) { setError(e); } finally { setBusy(''); } };
   const sendTest = async (c: string) => { setBusy(c); try { await api('/api/notify/test', { channel: c }); toast(`Test message sent to ${c}`); } catch (e) { setError(e); } finally { setBusy(''); } };
 
   if (!s) return <div className="page"><header className="page-head"><div><span className="kicker">Connections</span><h1>Integrations</h1></div></header>{error ? <div><ErrorNote error={error} /><button className="btn sm" onClick={() => { setError(null); setS(null); load(); }}>Retry</button></div> : <div className="int-skel" aria-busy="true" aria-label="Checking every integration">{[0, 1, 2, 3, 4].map(i => <span key={i} className="sk" style={{ height: 64, borderRadius: 12 }} />)}<p className="small muted"><span className="spin" /> Checking every integration…</p></div>}</div>;
@@ -242,9 +246,20 @@ export default function Integrations() {
   Object.entries(s.video).forEach(([k, a]) => add({ id: `video:${k}`, name: a.label, missing: miss(`video:${k}`),
     what: k === 'meta_page' ? 'Graph API /{page}/videos, unpublished by default.' : k === 'meta_ads' ? 'Graph API /act_{id}/advideos → use in Ads Manager.' : k === 'tiktok' ? 'Content Posting API inbox upload (video.upload scope). Tokens auto-refresh with a refresh token.' : 'Resumable upload (videos.insert).',
     connected: k === 'youtube' && !miss(`video:youtube`).length ? c.google.youtube : null, warn: k === 'tiktok' ? s.warn.tiktok : undefined }));
-  Object.entries(s.publishers.social).forEach(([k, p]) => add({ id: `social:${k}`, name: p.label, missing: miss(`social:${k}`),
-    what: k === 'x' ? 'POST /2/tweets (OAuth 1.0a keys or OAuth 2.0 token).' : k === 'linkedin' ? 'Posts API (LinkedIn-Version 202610).' : k === 'tiktok' ? 'Direct post from a verified URL (unaudited apps: SELF_ONLY).' : k === 'instagram' ? 'Content publishing (image container → publish).' : k === 'threads' ? 'Threads API container → publish.' : k === 'bluesky' ? 'AT Protocol app password.' : 'Graph API page feed.',
-    hint: s.setup.hints[`social:${k}`] ?? s.setup.hints[k], warn: s.warn[k] ?? (k === 'linkedin' ? s.warn.linkedinVersion : undefined) }));
+  Object.entries(s.publishers.social).forEach(([k, p]) => {
+    const oa = CHANNEL_OAUTH[k] ? s.setup.oauth?.[CHANNEL_OAUTH[k]] : undefined;
+    const pagePick = k === 'facebook' && oa?.connected && (oa.pages?.length ?? 0) > 1
+      ? <select className="input" style={{ width: 'auto' }} aria-label="Publishing Page" value={oa.pageId ?? ''} disabled={busy === 'meta-social'} onChange={e => selectPage(e.target.value)}>
+          {oa.pages!.map(pg => <option key={pg.id} value={pg.id}>{pg.name}{pg.igUsername ? ` · @${pg.igUsername}` : ''}</option>)}
+        </select> : null;
+    add({ id: `social:${k}`, name: p.label, missing: miss(`social:${k}`), oauth: oa,
+      what: k === 'x' ? 'One-click OAuth 2.0 (PKCE, offline.access refresh) → POST /2/tweets.' : k === 'linkedin' ? 'One-click OAuth (openid, profile, w_member_social) → Posts API.' : k === 'tiktok' ? 'One-click Login Kit OAuth; video.upload sends drafts to your inbox, direct post needs video.publish approval.' : k === 'instagram' ? 'Same Facebook grant as the Page row; content publishing (image container → publish).' : k === 'threads' ? 'One-click Threads OAuth (threads_basic, threads_content_publish), 60-day token auto-refreshed.' : k === 'bluesky' ? 'AT Protocol app password.' : 'One-click Facebook Login grant for the Page you pick (separate from Meta Ads).',
+      connected: oa ? oa.connected : null,
+      hint: s.setup.hints[`social:${k}`] ?? s.setup.hints[k] ?? (oa?.connected && oa.account ? `Connected as ${oa.account}` : undefined),
+      warn: s.warn[k] ?? (k === 'linkedin' ? s.warn.linkedinVersion : undefined) ?? (oa?.expired ? 'Connection expired — press Reconnect.' : undefined),
+      configure: oa && oa.configured && !oa.connected ? btn(oa.connectUrl, oa.expired ? 'Reconnect' : 'Connect') : null,
+      extra: oa?.connected ? <>{pagePick}{k !== 'instagram' ? ghost(`oauth/${oa.provider}`, 'Disconnect', () => disconnect(`oauth/${oa.provider}`)) : null}</> : null });
+  });
   Object.entries(s.publishers.cms).forEach(([k, p]) => add({ id: `cms:${k}`, name: p.label, what: 'Draft created through the official API.', missing: miss(`cms:${k}`), warn: s.warn[k] }));
   Object.entries(s.notify).forEach(([k, n]) => add({ id: `notify:${k}`, name: n.label, missing: miss(`notify:${k}`),
     what: k === 'telegram' ? 'Bot API sendMessage to your chat: daily digest + test.' : 'Cloud API text message (24h customer-service window applies; use a template outside it).',
@@ -307,6 +322,7 @@ export default function Integrations() {
           <a className="btn ghost sm" href={st.console} target="_blank" rel="noreferrer"><Icon name="arrow" size={12} /> Open console</a>
         </div>}
         {owner && !!(r.missing ?? []).length && !appP && !byo && <p className="small muted">Add the variables above in Vercel → Settings → Environment Variables, then redeploy. This page re-checks on load.</p>}
+        {r.oauth && owner && <p className="small muted" style={{ overflowWrap: 'anywhere' }}>OAuth redirect URI to register in the provider console: <code>{r.oauth.redirectUri}</code><br />{r.oauth.review}{r.oauth.connected && r.oauth.scopes.length ? <><br />Granted scopes: {r.oauth.scopes.join(', ')}</> : null}</p>}
         {appP && <AppCredForm p={appP} state={s.setup.app} onDone={load} />}
         {byo && <ByoForm id={provider} schema={byo} saved={byoSaved} onDone={load} />}
         {owner && !!(r.missing ?? []).length && (appP || byo) && <p className="small muted">You can add the variables above in the deployment env (Vercel → Settings → Environment Variables, then redeploy) or save them here for this workspace without a redeploy.</p>}

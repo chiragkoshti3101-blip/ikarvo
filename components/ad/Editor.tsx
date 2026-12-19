@@ -158,13 +158,16 @@ function ExportPanel({ p, A, onRendered }: { p: Project; A: AssetApi; onRendered
         const q = { ...p, aspect: asp }; let r: Rendered;
         const hasAudio = !!(q.music || q.voice || q.avatar); const aacOk = !hasAudio || format !== 'mp4' || (typeof AudioEncoder !== 'undefined' && !!(await AudioEncoder.isConfigSupported({ codec: 'mp4a.40.2', sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 }).catch(() => ({ supported: false }))).supported);
         try { if (!aacOk) throw new CodecUnsupported('no AAC encoder'); r = await render(q, A.assets, { format, height, fps, signal: ab.current.signal, onProgress: (x, label) => setProg({ p: (i + x) / aspects.length, label: `${asp} · ${label}` }) }); }
-        catch (e) { if (e instanceof CodecUnsupported && format === 'mp4') { setFallback(true); setProg({ p: i / aspects.length, label: `${asp} · ${aacOk ? 'H.264' : 'AAC audio'} encoder unavailable, rendering WebM then converting with ffmpeg.wasm` });
+        catch (e) { if (e instanceof CodecUnsupported && format === 'mp4' && typeof VideoEncoder !== 'undefined') { setFallback(true); setProg({ p: i / aspects.length, label: `${asp} · ${aacOk ? 'H.264' : 'AAC audio'} encoder unavailable, rendering WebM then converting with ffmpeg.wasm` });
             const w = await render(q, A.assets, { format: 'webm', height, fps, signal: ab.current.signal, onProgress: (x, label) => setProg({ p: (i + x * 0.6) / aspects.length, label: `${asp} · ${label}` }) });
             const mp4 = await webmToMp4(w.blob, x => setProg({ p: (i + 0.6 + x * 0.4) / aspects.length, label: `${asp} · Converting to MP4 (ffmpeg.wasm)` }));
             r = { ...w, blob: mp4, format: 'mp4', name: w.name.replace(/\.webm$/, '.mp4'), codec: 'h264 (ffmpeg.wasm)' }; } else throw e; }
         const id = uid(); const name = `${(p.name || 'ad').replace(/[^\w-]+/g, '-').toLowerCase()}-${asp.replace(':', 'x')}-${height}p.${r.format}`;
-        await idbPut(`render:${id}`, { blob: r.blob, meta: { id, name, project: p.name, format: r.format, width: r.width, height: r.height, duration: r.duration, audio: r.audio, at: new Date().toISOString(), size: r.blob.size } satisfies SavedRender }).catch(() => {});
-        onRendered?.({ id, name, project: p.name, format: r.format, width: r.width, height: r.height, duration: r.duration, audio: r.audio, at: new Date().toISOString(), size: r.blob.size });
+        let savedToDeliver = true;
+        await idbPut(`render:${id}`, { blob: r.blob, meta: { id, name, project: p.name, format: r.format, width: r.width, height: r.height, duration: r.duration, audio: r.audio, at: new Date().toISOString(), size: r.blob.size } satisfies SavedRender })
+          .catch(() => { savedToDeliver = false; });
+        if (savedToDeliver) onRendered?.({ id, name, project: p.name, format: r.format, width: r.width, height: r.height, duration: r.duration, audio: r.audio, at: new Date().toISOString(), size: r.blob.size });
+        else setErr(new Error(`${name} rendered but could not be saved to Deliver (browser storage full or blocked). Download it below now — it will not be in Deliver.`));
         setOut(o => [{ ...r, name, id, url: URL.createObjectURL(r.blob) }, ...o]);
       }
     } catch (e) { if ((e as Error)?.name !== 'AbortError') setErr(e); } finally { setProg(null); ab.current = null; }

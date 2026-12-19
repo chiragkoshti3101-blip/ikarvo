@@ -87,7 +87,8 @@ One set of keys per CMS; the row shows them click-to-copy. WordPress needs `WORD
 
 | Pillar | State |
 |---|---|
-| AI CMO / ASMO | Live — Inception `mercury-3` (fallbacks `mercury-2`, `mercury-coder-small`), hourly quota + friendly 429, 10 agents, artifacts survive reload. |
+| AI CMO / ASMO | Live — Inception `mercury-3` (fallbacks `mercury-2`, `mercury-coder-small`), hourly quota + friendly 429, 10 agents, artifacts survive reload. **NVIDIA NIM ready:** add `NVIDIA_API_KEY` (build.nvidia.com) in Vercel env and redeploy to switch AI to `https://integrate.api.nvidia.com/v1` (chain `nvidia/nemotron-3-super-120b-a12b → openai/gpt-oss-120b → nvidia/nemotron-3-nano-30b-a3b`; override with `NVIDIA_MODEL`/`NVIDIA_FALLBACK_MODELS`). Explicit `AI_API_KEY` still wins; removing `NVIDIA_API_KEY` falls back to Mercury. Verify on `/api/status` (provider name + answering model). |
+| GEO/AEO | Live — Marketing → AI visibility → **GEO/AEO audit + plan** (also the CMO GEO agent): existing-site crawl/audit evidence, readiness score, fix plan, llms.txt/schema/robots.txt drafts, visibility measurement. No ranking/mention guarantees for any engine. |
 | Marketing | Live — strategy, crawl, competitors, AI visibility, Reddit/HN radar, articles, social calendar, backlinks (51 opportunities from live search), 28-day Search Console + GA4 Analytics with real data, weekly report. |
 | Integrations | Live — GitHub (@Zeus-Chirag) and Vercel connected via BYO tokens; **Google Search Console + GA4 connected end-to-end** (app credentials saved in-app, sealed in `settings`; connection sealed there too). Build Studio Push/Deploy gate on the real connections. |
 | Billing | Code-complete, **needs** `STRIPE_SECRET_KEY`, `STRIPE_PRICE_ID`, `STRIPE_WEBHOOK_SECRET`. |

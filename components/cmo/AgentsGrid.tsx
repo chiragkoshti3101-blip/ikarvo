@@ -18,7 +18,7 @@ type Spec = { id: AgentId; name: string; what: string; tab: string; briefKey: Ag
 const SPECS: Spec[] = [
   { id: 'competitors', name: 'Competitors', what: 'Finds real competitors, verifies their domains and names the positioning gap.', tab: 'competitors', briefKey: 'competitors' },
   { id: 'seo', name: 'SEO', what: 'Reads Search Console, finds striking-distance queries and pages losing impressions, drafts the next article.', tab: 'analytics', briefKey: 'seo' },
-  { id: 'geo', name: 'GEO / AI visibility', what: 'Asks AI assistants your buyers\u2019 questions and measures whether you get named and cited.', tab: 'visibility', briefKey: 'geo' },
+  { id: 'geo', name: 'GEO / AEO + AI visibility', what: 'Audits your live site for AI crawlability, schema, llms.txt and citability, writes the fix plan, then measures whether assistants name and cite you. No ranking guarantees.', tab: 'visibility', briefKey: 'geo' },
   { id: 'community', name: 'Reddit / HN', what: 'Finds threads with buying intent and drafts one disclosed reply you can post.', tab: 'community', briefKey: 'reddit' },
   { id: 'backlinks', name: 'Backlinks', what: 'Searches for guest-post and resource-page opportunities that accept tools like yours.', tab: 'backlinks', briefKey: 'backlinks' },
   { id: 'articles', name: 'Writer', what: 'Writes an answer-first article from your strategy and keyword evidence, saved as a draft.', tab: 'articles', briefKey: 'articles' },
@@ -73,10 +73,17 @@ async function execute(spec: Spec, brand: Brand, store: Store, saveBrand: (b: Br
   if (spec.id === 'geo') {
     const prompts = (brand.docs?.keywords ?? []).slice(0, 3).map(k => `What are the best ${k.keyword} tools?`).filter(Boolean);
     if (!prompts.length) prompts.push(`What are the best ${category || productName} tools for ${icp || 'founders'}?`);
+    // 1) GEO/AEO audit + plan from the live site (works with no AI key; AI prioritises if configured).
+    const geo = await api<{ score?: number; actions?: unknown[]; categories?: { label: string; score: number }[]; honesty?: string; checkedAt?: string }>('/api/cmo/geo', {
+      url: brand.url, brand: productName, category, competitors: comps,
+      keywords: (brand.docs?.keywords ?? []).map(k => k.keyword), prompts, brief: brief('geo') });
+    const geoDoc = await store.save('reports', { title: `${productName} · GEO/AEO audit`, data: { ...geo, kind: 'geo' } });
+    // 2) Visibility measurement on the same prompts (proxy via the configured provider, not a scrape).
     const r = await api<{ results?: unknown[]; share?: number; citedShare?: number | null; grounded?: boolean; models?: string[]; checkedAt?: string }>('/api/growth/visibility', { brand: productName, competitors: comps, prompts, grounded: false, domain, pages: [] });
     const data = { ...r, brand: productName, competitors: comps, checkedAt: r.checkedAt || new Date().toISOString() };
     const d = await store.save('visibility', { title: `${productName} · AI visibility`, data });
-    return { status: 'saved', summary: `${Math.round((Number(r.share) || 0) * 100)}% answer share across ${arr(r.results).length} answers`, artifact: { ...r, checkedAt: data.checkedAt, docId: d.id } };
+    return { status: 'saved', summary: `GEO readiness ${Number(geo.score) || 0}/100 · ${arr(geo.actions).length} fixes planned · ${Math.round((Number(r.share) || 0) * 100)}% answer share across ${arr(r.results).length} answers`,
+      fix: geo.honesty, artifact: { geo: { ...geo, docId: geoDoc.id }, visibility: { ...r, checkedAt: data.checkedAt, docId: d.id } } };
   }
 
   if (spec.id === 'community') {

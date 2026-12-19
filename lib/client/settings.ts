@@ -5,21 +5,21 @@ import type { Store, Doc } from './store';
 export type AgentKey = 'seo' | 'geo' | 'reddit' | 'x' | 'linkedin' | 'articles' | 'ugc' | 'influencer' | 'competitors' | 'backlinks' | 'hn';
 export type Settings = {
   agents: {
-    seo: { on: boolean; market: string }; geo: { on: boolean }; influencer: { on: boolean }; competitors: { on: boolean }; backlinks: { on: boolean }; hn: { on: boolean; notes: string };
+    seo: { on: boolean; market: string; instructions: string }; geo: { on: boolean; instructions: string }; influencer: { on: boolean; instructions: string }; competitors: { on: boolean; instructions: string }; backlinks: { on: boolean; instructions: string }; hn: { on: boolean; notes: string; instructions: string };
     reddit: { on: boolean; style: string; region: string; subreddits: string[]; keywords: string[] };
     x: { on: boolean; voice: string }; linkedin: { on: boolean; voice: string };
     articles: { on: boolean; instructions: string; heroImage: boolean; imageStyle: string };
-    ugc: { on: boolean; frequency: 'daily' | 'weekly' | 'manual'; autoVideo: 'off' | 'weekly' | 'biweekly'; platform: string };
+    ugc: { on: boolean; instructions: string; frequency: 'daily' | 'weekly' | 'manual'; autoVideo: 'off' | 'weekly' | 'biweekly'; platform: string };
   };
   personal: { callMe: string; role: string; about: string; language: string; model: string };
   company: { instructions: string; x: string; linkedin: string; category: string; people: string };
   tourDone: boolean; onboarded: boolean;
 };
 export const DEFAULT_SETTINGS: Settings = {
-  agents: { seo: { on: true, market: 'United States (English)' }, geo: { on: true }, influencer: { on: true }, competitors: { on: true }, backlinks: { on: true }, hn: { on: false, notes: '' },
+  agents: { seo: { on: true, market: 'United States (English)', instructions: '' }, geo: { on: true, instructions: '' }, influencer: { on: true, instructions: '' }, competitors: { on: true, instructions: '' }, backlinks: { on: true, instructions: '' }, hn: { on: false, notes: '', instructions: '' },
     reddit: { on: true, style: 'Sound like a helpful practitioner. Answer the question first. Mention the product only if it truly fits, and disclose that you build it.', region: 'Global', subreddits: [], keywords: [] },
     x: { on: true, voice: '' }, linkedin: { on: true, voice: '' }, articles: { on: true, instructions: 'Prioritize practical depth over length. Answer first, then explain.', heroImage: false, imageStyle: '' },
-    ugc: { on: false, frequency: 'weekly', autoVideo: 'off', platform: 'TikTok' } },
+    ugc: { on: false, instructions: '', frequency: 'weekly', autoVideo: 'off', platform: 'TikTok' } },
   personal: { callMe: '', role: '', about: '', language: 'English', model: '' },
   company: { instructions: '', x: '', linkedin: '', category: '', people: '' }, tourDone: false, onboarded: false,
 };

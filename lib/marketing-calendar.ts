@@ -19,9 +19,13 @@ export const localInput = (d: Date): string => `${d.getFullYear()}-${pad(d.getMo
 export function schedulePlannedPosts(planned: PlannedPost[], base = new Date()): ScheduledPost[] {
   const start = new Date(base); start.setHours(0, 0, 0, 0);
   return planned.map(p => {
-    const d = new Date(start); d.setDate(d.getDate() + 1 + (Number(p.dayOffset) || 0));
-    const [hh, mm] = (p.time || '10:00').split(':').map(Number);
-    d.setHours(hh || 10, mm || 0, 0, 0);
+    const d = new Date(start);
+    const offset = Math.min(60, Math.max(0, Math.trunc(Number(p.dayOffset) || 0)));
+    d.setDate(d.getDate() + 1 + offset);
+    const m = /^(\d{1,2}):(\d{2})$/.exec(p.time || '');
+    const hh = m ? Math.min(23, Number(m[1])) : 10;
+    const mm = m ? Math.min(59, Number(m[2])) : 0;
+    d.setHours(hh, mm, 0, 0);
     return { channel: p.channel, when: localInput(d), at: d.toISOString(), text: p.text, hashtags: p.hashtags ?? [] };
   }).sort((a, b) => a.at.localeCompare(b.at));
 }
