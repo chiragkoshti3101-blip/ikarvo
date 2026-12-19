@@ -6,7 +6,7 @@ export async function GET(request: NextRequest) {
   const q = request.nextUrl.searchParams;
   const code = q.get('code');
   const next = q.get('next');
-  const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '/app';
+  const safeNext = next && /^\/(?!\/|\\)[^\\\s]*$/.test(next) ? next : '/app';
   if (code && !q.get('error')) {
     const supabase = await createClient();
     const { error } = await supabase.auth.exchangeCodeForSession(code);

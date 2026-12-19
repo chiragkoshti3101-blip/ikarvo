@@ -1036,3 +1036,8 @@ html.paused .landing *,.landing .paused,.landing .paused *,.landing .paused *:be
   table{display:block;overflow-x:auto;max-width:100%}
   img,video,canvas{max-width:100%;height:auto}
 }
+
+@media(max-width:760px){.int-head,.meta-card-id,.meta-cta{flex-wrap:wrap}.meta-cta .btn{width:100%}.meta-card-id>div{min-width:0}
+.integ-page p,.integ-page li,.integ-page code,.meta-int p,.note,.toast{overflow-wrap:anywhere}.note>div,.toast{min-width:0}
+.toasts{bottom:calc(12px + env(safe-area-inset-bottom))}.int-row{scroll-margin-top:76px}}
+@media(pointer:coarse){.integ-page .btn.sm,.meta-int .btn.sm{min-height:44px}.integ-page .chips .chip{min-height:36px;padding:8px 12px}}

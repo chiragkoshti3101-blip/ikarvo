@@ -134,14 +134,16 @@ export const BYO_SCHEMA = Object.fromEntries(BYO_IDS.map(id => [id, {
   fields: BYO[id].fields.map(({ name, label, secret, url, optional, hint }) => ({ name, label, secret: !!secret, url: !!url, optional: !!optional, hint })),
 }]));
 
-type Ctx = { values: Record<string, string>; providers: string[] };
+type Ctx = { values: Record<string, string>; providers: string[]; envFallback?: boolean };
 const EMPTY: Ctx = { values: {}, providers: [] };
 const als = new AsyncLocalStorage<Ctx>();
 
 /** Resolved value: the actor's stored BYO credential for this key, else the deployment env ('' when unset). */
 export function cred(key: string): string {
-  const v = als.getStore()?.values[key];
-  return v !== undefined && v !== '' ? v : envValue(key);
+  const ctx = als.getStore(); const v = ctx?.values[key];
+  if (v !== undefined && v !== '') return v;
+  // Deployment-env credentials belong to the owner: never lend them to other signed-in users.
+  return !ctx || ctx.envFallback ? envValue(key) : '';
 }
 
 /** Provider ids the current actor has saved BYO credentials for (inside a withActorCreds context). */
@@ -171,6 +173,8 @@ async function loadByo(actor: Actor | null): Promise<Ctx> {
 /** Runs `fn` with the actor's stored BYO credentials visible to `cred()`/`envValue` call sites. */
 export async function withActorCreds<T>(actor: Actor | null, fn: () => Promise<T>): Promise<T> {
   const ctx = await loadByo(actor).catch(() => EMPTY);
+  const ownerEmail = envValue('APP_OWNER_EMAIL').toLowerCase();
+  ctx.envFallback = !actor || actor.preview || (!!ownerEmail && actor.email?.toLowerCase() === ownerEmail);
   return als.run(ctx, fn);
 }
 
@@ -194,7 +198,9 @@ export async function saveByo(actor: Actor, provider: string, fields: Record<str
     if (raw === undefined || raw === null || String(raw).trim() === '') { if (!field.optional) problems.push(field.name); continue; }
     const val = String(raw).trim();
     if (val.length > 2000 || /[\r\n]/.test(val) || /bearer /i.test(val)) { problems.push(field.name); continue; }
-    if (field.url) { try { const u = new URL(val); if (!/^https?:$/.test(u.protocol)) { problems.push(field.name); continue; } } catch { problems.push(field.name); continue; } }
+    if (field.url) { try { const u = new URL(val); const host = u.hostname.toLowerCase();
+      if (u.protocol !== 'https:' || u.username || u.password || host === 'localhost' || /\.(local|internal)$/.test(host) || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':')) { problems.push(field.name); continue; } } catch { problems.push(field.name); continue; } }
+    if (/_ID$|_DATASET$/.test(field.name) && !/^[A-Za-z0-9_-]+$/.test(val)) { problems.push(field.name); continue; }
     clean[field.name] = val;
   }
   if (problems.length) return { ok: false, status: 400, error: `Check ${[...new Set(problems)].join(', ')}: required fields cannot be empty, URLs must start with http(s)://, and values cannot contain line breaks.`, fields: [...new Set(problems)] };
