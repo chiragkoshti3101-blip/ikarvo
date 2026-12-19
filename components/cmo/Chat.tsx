@@ -4,16 +4,19 @@ import { ACCEPT, readText } from '@/lib/client/extract';
 import Icon from '../Icon';
 import { useWs, ErrorNote, type Handoff } from '../ws';
 import { api } from '@/lib/client/api';
-import type { Doc } from '@/lib/client/store';
+import type { Doc, Table } from '@/lib/client/store';
 import { mdToHtml } from '@/lib/markdown';
 import { AGENTS, type Settings } from '@/lib/client/settings';
 import { briefFor, type Brand } from '../growth/useBrand';
 
 type Action = { label: string; kind: Handoff['kind']; prompt?: string; angle?: string; text?: string; channel?: string; topic?: string; goal?: string; tab?: string };
-type Msg = { role: 'user' | 'cmo'; content: string; actions?: Action[]; at: string };
+type Msg = { role: 'user' | 'cmo'; content: string; actions?: Action[]; tools?: string[]; at: string };
 type Thread = { messages: Msg[] };
 const SUGGEST = ["What's my 30-day plan, in order of impact?", 'Who exactly is my best customer, and what pain do I lead with?', 'How do I stand out from my competitors?', 'Rewrite my one-liner three ways', 'What should I fix on my site first?', 'How do I grow organic traffic in the next 90 days?', 'Write a LinkedIn post about our launch'];
 const CHIPS = [['Plan next 30 days', "Plan my next 30 days. Prioritize by impact and effort."], ['Find my customer', 'Describe my best customer and where to find them.'], ['Compare with competitors', 'Compare us with my competitors and tell me where we win.']];
+const DOC_NAMES = ['Product information', 'Marketing strategy', 'Competitor analysis', 'Content calendar', 'Design guide', 'Content strategy', 'Brand voice'];
+const PLAN_TAB: Action = { label: 'Create the 30-day plan', kind: 'tab', tab: 'strategy' };
+const asksPlan = (t: string) => /30[- ]?day|month(ly)? plan|roadmap|next (30|four) days|this week|prioriti[sz]|what should i (do|work)/i.test(t);
 
 function toHandoff(a: Action): Handoff | null {
   const from = 'AI CMO chat';
@@ -28,13 +31,15 @@ function toHandoff(a: Action): Handoff | null {
   }
 }
 
-export default function Chat({ brand, docs, settings, onClose }: { brand: Brand; docs: Record<string, unknown>; settings: Settings; onClose: () => void }) {
+export default function Chat({ brand, docs, settings, onClose, onPlan }: { brand: Brand; docs: Record<string, unknown>; settings: Settings; onClose: () => void; onPlan?: () => Promise<void> | void }) {
   const { store, act, go, status, toast } = useWs();
   const [threads, setThreads] = useState<Doc<Thread>[]>([]); const [cur, setCur] = useState<Doc<Thread> | null>(null); const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState<unknown>(null); const [focus, setFocus] = useState(false); const [hi, setHi] = useState(0);
   const [history, setHistory] = useState(false); const [suggest, setSuggest] = useState<string[]>(SUGGEST); const [attach, setAttach] = useState<{ name: string; text: string } | null>(null);
   const [memories, setMemories] = useState<Doc<{ text: string }>[]>([]); const [skills, setSkills] = useState<Doc<{ name: string; body: string }>[]>([]);
   const list = useRef<HTMLDivElement>(null); const box = useRef<HTMLTextAreaElement>(null);
+  const hasPlan = !!brand?.docs?.plan?.length;
+  const missing = DOC_NAMES.filter(n => !docs[n]);
   useEffect(() => { store.list<Thread>('chats').then(setThreads).catch(() => {}); store.list<{ text: string }>('memories').then(setMemories).catch(() => {}); store.list<{ name: string; body: string }>('skills').then(setSkills).catch(() => {}); }, [store]);
   useEffect(() => { list.current?.scrollTo({ top: 1e6, behavior: 'smooth' }); }, [msgs, busy]);
   const mentionables = useMemo(() => [...Object.keys(docs), ...AGENTS.map(a => a.name)], [docs]);
@@ -42,16 +47,45 @@ export default function Chat({ brand, docs, settings, onClose }: { brand: Brand;
   const menu = mentionList.length ? mentionList : !input && focus ? suggest : [];
   const pick = (v: string) => { if (mentionList.length) setInput(input.replace(/@[\w ]*$/, `@${v} `)); else setInput(v); setHi(0); box.current?.focus(); };
 
+  /** Latest output of each agent, so the CMO shares what the agents already found. */
+  async function savedResults() {
+    const take = async (k: Table, f: (d: Record<string, unknown>) => unknown, n = 3) => { try { const l = await store.list<Record<string, unknown>>(k); return l.length ? [k, l.slice(0, n).map(x => f(x.data))] : null; } catch { return null; } };
+    const parts = await Promise.all([take('competitors', d => (d.snapshots as { domain?: string; home?: { title?: string } }[] | undefined)?.map(s => `${s.domain}: ${s.home?.title ?? ''}`) ?? d, 2), take('backlinks', d => `${d.domain ?? ''} ${d.play ?? ''}`, 15),
+      take('visibility', d => ({ share: d.share, at: d.checkedAt }), 2), take('articles', d => d.title, 8), take('threads', d => `${d.community ?? ''}: ${d.title ?? ''}`, 10), take('crawls', d => ({ score: d.score, at: d.at }), 1), take('posts', d => `${d.channel}: ${String(d.text ?? '').slice(0, 80)}`, 8)]);
+    return Object.fromEntries(parts.filter(Boolean) as [string, unknown][]);
+  }
+  function contextNote() {
+    const bits: string[] = [];
+    if (missing.length) bits.push(`these context documents are missing: ${missing.join(', ')}`);
+    if (!hasPlan) bits.push('the 30-day plan is empty');
+    if (!bits.length) return '';
+    return `[Ikarvo context: ${bits.join('; ')}. If the answer depends on a missing document, say plainly what is missing and how to get it (Marketing → Strategy) instead of inventing details.]`;
+  }
+  /** Run an action chip; plan actions create the missing plan first, then open the Strategy tab. */
+  async function runAction(a: Action) {
+    const h = toHandoff(a); if (!h) return;
+    if (h.kind === 'tab' && h.tab === 'strategy' && !hasPlan && onPlan) { try { await onPlan(); } catch { /* Home shows the error */ } }
+    act(h);
+  }
   async function send(text = input) {
     if (!text.trim() || busy) return; const userMsg: Msg = { role: 'user', content: attach ? `${text}\n\n[Attached: ${attach.name}]` : text, at: new Date().toISOString() };
     const next = [...msgs, userMsg]; setMsgs(next); setInput(''); setBusy(true); setError(null);
     const focusDoc = mentionables.find(m => text.includes(`@${m}`));
     try {
-      const r = await api<{ reply: string; actions?: Action[]; suggestions?: string[]; memory?: string | null }>('/api/cmo/chat', {
-        messages: next.map(m => ({ role: m.role, content: m.content })).concat(attach ? [{ role: 'user', content: `Attached file ${attach.name}:\n${attach.text.slice(0, 8000)}` }] : []),
+      const results = await savedResults();
+      // Ground the answer: the model is told what is missing so it says so instead of inventing facts.
+      const grounded = next.map(m => ({ role: m.role, content: m.content }));
+      const note = contextNote(); if (note) grounded[grounded.length - 1] = { role: 'user', content: `${grounded[grounded.length - 1].content}\n\n${note}` };
+      if (attach) grounded.push({ role: 'user', content: `Attached file ${attach.name}:\n${attach.text.slice(0, 8000)}` });
+      const r = await api<{ reply: string; actions?: Action[]; suggestions?: string[]; memory?: string | null; tools?: { name: string; args?: Record<string, unknown> }[] }>('/api/cmo/chat', {
+        product: { name: brand?.docs?.product?.name, category: brand?.docs?.product?.category, url: brand?.url }, results,
+        messages: grounded,
         brief: briefFor(brand), docs: focusDoc && docs[focusDoc] ? { [focusDoc]: docs[focusDoc] } : docs, focus: focusDoc, memories: memories.map(m => m.data.text), skills: skills.map(s => `${s.data.name}: ${s.data.body.slice(0, 1500)}`),
         agents: Object.fromEntries(Object.entries(settings.agents).map(([k, v]) => [k, v.on])), language: settings.personal.language, callMe: settings.personal.callMe, role: settings.personal.role, about: settings.personal.about });
-      const reply: Msg = { role: 'cmo', content: r.reply, actions: (r.actions ?? []).filter(a => toHandoff(a)).slice(0, 3), at: new Date().toISOString() }; const all = [...next, reply]; setMsgs(all); setAttach(null);
+      const actions = (r.actions ?? []).filter(a => toHandoff(a)).slice(0, 3);
+      if ((!hasPlan || asksPlan(text)) && !actions.some(a => a.kind === 'tab' && a.tab === 'strategy'))
+        actions.unshift({ ...PLAN_TAB, label: hasPlan ? 'Open the 30-day plan' : 'Create the 30-day plan' });
+      const reply: Msg = { role: 'cmo', content: r.reply, tools: (r.tools ?? []).map(t => `${t.name.replace(/_/g, ' ')}${t.args && Object.values(t.args)[0] ? `: ${String(Object.values(t.args)[0]).slice(0, 40)}` : ''}`), actions: actions.slice(0, 3), at: new Date().toISOString() }; const all = [...next, reply]; setMsgs(all); setAttach(null);
       if (r.suggestions?.length) setSuggest(r.suggestions.slice(0, 6));
       if (r.memory) { const m = await store.save<{ text: string }>('memories', { title: r.memory.slice(0, 60), data: { text: r.memory } }); setMemories(x => [m, ...x]); }
       const d = await store.save<Thread>('chats', { id: cur?.id, title: (cur?.title || next[0].content).slice(0, 80), data: { messages: all } }); setCur(d); setThreads(t => [d, ...t.filter(x => x.id !== d.id)]);
@@ -72,9 +106,10 @@ export default function Chat({ brand, docs, settings, onClose }: { brand: Brand;
     {history ? <div className="chat-list">{threads.length ? threads.map(t => <button key={t.id} className="starter" onClick={() => { setCur(t); setMsgs(t.data.messages); setHistory(false); }}><span>{t.title}</span></button>) : <p className="small muted">No past chats.</p>}</div> : <>
       <div className="chat-msgs" ref={list}>
         {!msgs.length && <div className="chat-hello"><p>Hi. I&apos;ve read {brand.docs?.product.name ?? brand.url} and everything in your Context panel. Where should we start?</p><div className="chips">{CHIPS.map(([l, q]) => <button key={l} className="chip btnchip" onClick={() => send(q)}>{l}</button>)}</div>
-          <p className="small muted">Type <b>@</b> to point me at one document or agent. I suggest actions; you click them. I never publish or send anything.</p>{!status.ai.ok && <p className="small err-text">Chat needs AI_API_KEY.</p>}</div>}
+          <p className="small muted">Type <b>@</b> to point me at one document or agent. I suggest actions; you click them. I never publish or send anything.</p>{!status.ai.ok && <p className="small err-text">AI chat is coming soon.</p>}</div>}
         {msgs.map((m, i) => <div key={i} className={`msg ${m.role}`}>{m.role === 'cmo' ? <div className="prose small" dangerouslySetInnerHTML={{ __html: mdToHtml(m.content) }} /> : <p className="pre">{m.content}</p>}
-          {!!m.actions?.length && <div className="acts">{m.actions.map((a, j) => <button key={j} className="btn act sm" onClick={() => { const h = toHandoff(a); if (h) act(h); }}>{a.label} →</button>)}</div>}</div>)}
+          {!!m.tools?.length && <div className="small muted" style={{ margin: '6px 0' }}>Used live data: {m.tools.join(' · ')}</div>}
+          {!!m.actions?.length && <div className="acts">{m.actions.map((a, j) => <button key={j} className="btn act sm" onClick={() => { runAction(a); }}>{a.label} →</button>)}</div>}</div>)}
         {busy && <div className="msg cmo"><span className="spin" /> thinking…</div>}
       </div>
       <ErrorNote error={error} onClose={() => setError(null)} />

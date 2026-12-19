@@ -1,14 +1,14 @@
 import { NextResponse } from 'next/server';
 import { requireActor } from '@/lib/auth';
 import { readJson, str, fail } from '@/lib/http';
-import { graph, isCtx, metaAppMissing, metaCtx, metaFail, saveConn } from '@/lib/meta';
+import { graph, isCtx, metaAppMissingAsync, metaCtx, metaFail, saveConn } from '@/lib/meta';
 export const runtime = 'nodejs'; export const dynamic = 'force-dynamic';
 const STATUS: Record<number, string> = { 1: 'Active', 2: 'Disabled', 3: 'Unsettled', 7: 'Pending risk review', 8: 'Pending settlement', 9: 'In grace period', 100: 'Pending closure', 101: 'Closed', 201: 'Any active', 202: 'Any closed' };
 type Acct = { id: string; name: string; account_status: number; currency: string; timezone_name: string; business?: { name: string } };
 /** Connection status + the ad accounts and Pages the token can use. */
 export async function GET() {
   const actor = await requireActor(); if (actor instanceof NextResponse) return actor;
-  const miss = metaAppMissing(); if (miss.length) return NextResponse.json({ configured: false, missing: miss, connected: false });
+  const miss = await metaAppMissingAsync(); if (miss.length) return NextResponse.json({ configured: false, missing: miss, connected: false });
   const ctx = await metaCtx({ needAccount: false });
   if (!isCtx(ctx)) { const d = await ctx.json(); return NextResponse.json({ configured: true, missing: [], connected: false, reason: d.error }); }
   const c = ctx.conn;

@@ -26,7 +26,9 @@ Preview mode skips sign-in and stores data in localStorage. It only works under 
 | Feature | Env vars | Provider-side setup |
 |---|---|---|
 | Accounts + cloud data | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Run the migrations (below). Under Auth → URL config, add `{APP_URL}/auth/callback`. |
-| AI (apps, ad concepts, marketing) | `AI_API_KEY`, optionally `AI_PROVIDER`, `AI_BASE_URL`, `AI_MODEL`, `AI_FALLBACK_MODELS` | Any OpenAI-compatible `/chat/completions` endpoint. `AI_PROVIDER` names a preset that fills in the rest — `inception` (Mercury: `mercury-3` → `mercury-2.5` → `mercury-2`, temperature clamped to 0.5–1.0, `max_completion_tokens`) or `openrouter` (default). One key is enough; `/api/status` shows the chain and which model actually answered. |
+| AI (apps, ad concepts, marketing) | `AI_API_KEY`, optionally `AI_BASE_URL` and `AI_MODEL` | Any OpenAI-compatible `/chat/completions` endpoint. OpenRouter is the default. |
+| AI via Inception Mercury (what the hosted app runs) | `INCEPTION_API_KEY`; optional `INCEPTION_BASE_URL`, `INCEPTION_DISPLAY_NAME` | Used automatically when `AI_API_KEY` is unset. Defaults to `https://api.inceptionlabs.ai/v1` and the chain `mercury-3 → mercury-2 → mercury-coder-small`. |
+| AI via Google AI Studio | `GEMINI_API_KEY`; optional `AI_MODEL` | Used when neither key above is set. Talks to Gemini's OpenAI-compatible endpoint and strips `google/` from model ids. |
 | Integration sessions | `SESSION_SECRET` (`openssl rand -hex 32`) | Encrypts GitHub/Vercel tokens (AES-256-GCM, httpOnly cookie). |
 | GitHub | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub → Settings → Developer settings → OAuth App. Callback: `{APP_URL}/api/github/callback`. Scope requested: `repo`. |
 | Vercel (multi-user) | `VERCEL_CLIENT_ID`, `VERCEL_CLIENT_SECRET`, `VERCEL_INTEGRATION_SLUG` | Create a Vercel Integration. Redirect URL: `{APP_URL}/api/vercel/callback`. |
@@ -35,7 +37,7 @@ Preview mode skips sign-in and stores data in localStorage. It only works under 
 | Meta Ads (Facebook/Instagram) | `META_APP_ID`, `META_APP_SECRET`, `SESSION_SECRET`; optional `META_LOGIN_CONFIG_ID`, `META_GRAPH_VERSION`, single-owner `META_ADS_TOKEN` + `META_AD_ACCOUNT_ID` + `FACEBOOK_PAGE_ID` | Business app with Marketing API + Facebook Login for Business. Redirect URI `{APP_URL}/api/meta/callback`. Scopes: `ads_management`, `ads_read`, `business_management` (+ `pages_show_list`, `pages_read_engagement`). Advanced Access to `ads_management` needs App Review. See *Meta Ads (v8)*. |
 | AI image/video | `REPLICATE_API_TOKEN` **or** `FAL_KEY`; model IDs are overridable | Defaults: Replicate `black-forest-labs/flux-schnell` and `minimax/video-01`; fal `fal-ai/flux/schnell` and `fal-ai/kling-video/v1/standard/text-to-video`. |
 
-`/api/status` reports which features are configured. It returns booleans, env var *names* and the AI model chain, never values. **Billing & setup** in the app shows the same checklist.
+`/api/status` reports which features are configured. It returns booleans and env var *names* only, never values. **Billing & setup** in the app shows the same checklist.
 
 
 ## Marketing workspace (Growth)
@@ -99,6 +101,29 @@ Migrations create:
 npm run typecheck && npm run lint && npm run build
 ```
 
+**Smoke suite** (keyless, 33 assertions). Start a server, then point the suite at it:
+
+```bash
+ALLOW_PREVIEW_IN_PRODUCTION=1 npm start      # or: npm run dev
+npm run smoke                                # BASE_URL=... to test a deployment
+```
+
+It asserts pages render, `/api/status` leaks no secrets, the four plans and add-ons are exposed, the credit ledger is
+sane, video is gated on Free, unconfigured providers fail with a clean 503 (never 500), and bad input is rejected with
+400. It adapts: in preview mode it asserts the free-plan behaviour, and against a real deployment it asserts those
+routes refuse anonymous callers. Non-zero exit on any failure, so CI can gate on it.
+
+**UI checks** (real browser, Build Studio). Stubs the AI at the network layer, so it needs no keys:
+
+```bash
+npm run smoke:ui                             # against localhost:3000
+BASE_URL=https://ikarvo.vercel.app npm run smoke:ui
+```
+
+Guards the ways the studio used to break on a phone: sending a prompt hid the chat and composer behind the preview
+veil, a failed first build collapsed the workspace back to the landing screen, and the preview toolbar overflowed
+390px (widening the page and pushing toasts off-screen). Skips cleanly when no browser is available.
+
 ## Layout
 
 ```
@@ -113,14 +138,12 @@ lib/client/store.ts          Supabase or localStorage document store
 ```
 
 ## Known limits
-- Generated apps are static site bundles (`index.html` plus CSS/JS, or a `package.json` project), not Next.js apps. GitHub push and Vercel deploy ship exactly those files, capped at 1.5 MB of source.
-- Social publishing runs on click only, with single-account env tokens (no per-user OAuth). Instagram needs an image URL, TikTok a video URL and lands in the inbox as a draft, and Framer has no public CMS write API, so it exports CSV instead.
-- The background publisher needs `CRON_SECRET` and `SCHEDULER_OWNER_USER_ID` plus channel tokens. On the Vercel Hobby plan its cron fires once a day, so a scheduled post is also a reminder and an `.ics` event.
-- MCP servers are listed with their tools, but agents never execute those tools for you.
-- Video export needs WebCodecs (Chrome/Edge, Safari 17+). Firefox has no H.264 encoder, so MP4 export goes through ffmpeg.wasm (~30 MB, loaded from unpkg).
-- Generated media is polled from the provider and never stored; only user uploads reach Supabase Storage (`media-uploads`). Vercel caps request bodies at 4.5 MB, so larger renders have to be uploaded by hand.
-- Nothing is posted, sent or published by a handoff or by the AI CMO: the posts it creates are unapproved drafts and every Meta object is created `PAUSED`.
-- There is no automated test suite. `scripts/qa-sweep.mjs` is a manual authenticated sweep: create a throwaway user, run it against a deployment, delete the user.
+- Generated apps are single HTML files, not multi-file Next.js projects. GitHub push and Vercel deploy ship that file.
+- Social publishing happens on click only, and only for X and LinkedIn (single-account tokens, no per-user OAuth yet). There is no background scheduler: scheduled posts are reminders and .ics events. Instagram and TikTok publishing are not implemented.
+- Not implemented: influencer discovery/outreach, backlink outreach, Search Console/GA4 reporting, auto-PRs for SEO fixes, multi-page crawling (the audit reads the homepage only).
+- Video export needs WebCodecs (Chrome/Edge, Safari 17+). Firefox has no H.264 encoder; MP4 then goes through ffmpeg.wasm (~30 MB, loaded from unpkg).
+- Media jobs are polled from the browser. Results are not stored in Supabase Storage.
+- There are no automated E2E tests yet.
 
 ## AI CMO home, credits & settings (v6)
 
@@ -132,11 +155,7 @@ lib/client/store.ts          Supabase or localStorage document store
 - New routes: `/api/credits`, `/api/cmo/{docs,competitors,chat}`, `/api/growth/{pagespeed,design,ugc,hn}`, `/api/notify/{status,test}`, `/api/cron/digest`, `/api/skills`, `/api/mcp`, `/api/team/invite`, `/api/account/delete`.
 - Migration: `supabase/migrations/20261020010000_credits_and_settings.sql`.
 
-Honest limits: MCP servers are listed (tools/list) but tools are not executed; Devices can only "sign out other sessions" (Supabase does not list sessions); Hacker News posting is manual.
-
-Context files: `.md`/`.txt`/`.csv`/`.json` are read in the browser, and **PDF/DOCX are extracted server-side** by `/api/extract` (unpdf, mammoth) up to 4 MB, with the extracted text capped at 50,000 characters. A scanned PDF has no text layer and returns an error instead of OCR; legacy `.doc` (Word 97) is rejected — save it as `.docx`.
-
-Team workspaces: an invite writes a `workspace_members` row and sends a Supabase invite email (an address that already has an account gets no email — the workspace just appears in their switcher). Membership activates on the invitee's first sign-in with that address and then shares the workspace tables via `ws_can()` — projects, brands, campaigns, posts, listings, articles, visibility, crawls, competitors, reports, docs, creative/UGC, ads and launch/sequence data, with `viewer` read-only — including whatever the invited people create. Credits, chats, memories, settings, connected accounts (Meta included) and uploaded media stay personal: storage policies allow only the owner's own `<uid>/` folder, so videos and images are not shared.
+Honest limits: MCP servers are listed (tools/list) but tools are not executed; team invites send a Supabase invite but don't share a workspace yet; Devices can only "sign out other sessions" (Supabase does not list sessions); PDF/DOCX uploads aren't parsed; Hacker News posting is manual.
 
 ## Ad Studio, integrations audit & plans (v7)
 

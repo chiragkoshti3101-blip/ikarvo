@@ -3,7 +3,9 @@ import { NextResponse } from 'next/server';
 import { requireActor, consumeQuota } from '@/lib/auth';
 import { chat, AiError } from '@/lib/ai';
 import { envValue } from '@/lib/env';
-import { fail, readJson, str } from '@/lib/http';
+import { aiProvider } from '@/lib/aiprovider';
+import { webSearch } from '@/lib/search';
+import { readJson, str } from '@/lib/http';
 export const runtime = 'nodejs';
 export const maxDuration = 180;
 
@@ -18,26 +20,49 @@ async function grounded(prompt: string, model: string): Promise<Answer> {
     const d = await r.json().catch(() => ({})); if (!r.ok) throw new AiError(`Perplexity error (${r.status}): ${d?.error?.message ?? ''}`);
     return { content: d.choices?.[0]?.message?.content ?? '', citations: d.citations ?? (d.search_results ?? []).map((s: { url: string }) => s.url), engine: `perplexity/${m}` };
   }
-  const base = (envValue('AI_BASE_URL') || 'https://openrouter.ai/api/v1').replace(/\/+$/, '');
-  if (!base.includes('openrouter.ai')) throw new AiError('Search-grounded checks need PERPLEXITY_API_KEY, or AI_BASE_URL pointing at OpenRouter (uses its :online web search).', 503);
-  if (!envValue('AI_API_KEY')) throw new AiError('AI_API_KEY is required.', 503);
-  const r = await fetch(`${base}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${envValue('AI_API_KEY')}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: `${model.replace(/:online$/, '')}:online`, max_tokens: 900, messages: [{ role: 'system', content: SYS }, { role: 'user', content: prompt }] }), signal: AbortSignal.timeout(90000) });
+  // Any configured provider counts (OpenRouter, Inception/Mercury, Gemini); keying on AI_API_KEY alone
+  // reported "coming soon" on deployments that run on INCEPTION_API_KEY.
+  const provider = aiProvider();
+  if (!provider) throw new AiError('AI generation is coming soon.', 503);
+  if (provider.id !== 'openrouter') {
+    // Free path: live web results (lib/search) fed to the model, like an answer engine does.
+    const hits = await webSearch(prompt, 10).catch(() => []);
+    const ctx = hits.map((h, i) => `[${i + 1}] ${h.title} | ${h.url}\n${h.snippet}`).join('\n\n').slice(0, 7000);
+    const a = await chat({ system: `${SYS} Base your answer on the WEB RESULTS and cite sources inline as [n].`, user: `${prompt}\n\nWEB RESULTS:\n${ctx || '(none)'}`, temperature: 0.2, maxTokens: 900, model });
+    const used = new Set([...a.content.matchAll(/\[(\d+)\]/g)].map(m => Number(m[1]) - 1));
+    return { content: a.content, citations: hits.filter((_, i) => used.has(i)).map(h => h.url).concat(used.size ? [] : hits.slice(0, 5).map(h => h.url)), engine: `${a.model}+web` };
+  }
+  const r = await fetch(`${provider.base}/chat/completions`, { method: 'POST', headers: { Authorization: `Bearer ${provider.key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: `${model.replace(/:online$/, '')}:online`, max_tokens: 900, messages: [{ role: 'system', content: SYS }, { role: 'user', content: prompt }] }), signal: AbortSignal.timeout(90000) });
   const d = await r.json().catch(() => ({})); if (!r.ok) throw new AiError(`OpenRouter error (${r.status}): ${d?.error?.message ?? ''}`);
   const msg = d.choices?.[0]?.message ?? {};
   return { content: msg.content ?? '', citations: (msg.annotations ?? []).filter((a: { type: string }) => a.type === 'url_citation').map((a: { url_citation: { url: string } }) => a.url_citation.url), engine: `${model}:online` };
 }
 
+const EXAMPLE_PROMPTS = [
+  'What are the best tools for this job?',
+  'What is the best alternative to <a product your buyers compare you with>?',
+  'Which product should a small team use for this problem?',
+];
+
+/** A 400 that tells the UI exactly which field to fix and how, instead of only "bad request". */
+function fieldError(field: 'brand' | 'prompts', error: string, hint: string) {
+  return NextResponse.json({
+    error, code: `${field}_required`, field, hint, examples: field === 'prompts' ? EXAMPLE_PROMPTS : undefined,
+    setup: [], canRun: false,
+  }, { status: 400 });
+}
+
 export async function POST(req: Request) {
   const actor = await requireActor(); if (actor instanceof NextResponse) return actor;
-  const b = await readJson(req); if (!b) return fail(400, 'Request body must be JSON.');
-  const brand = str(b.brand, 80); if (!brand) return fail(400, 'Enter your brand name.');
+  const b = await readJson(req); if (!b) return NextResponse.json({ error: 'Request body must be JSON.', code: 'invalid_body', setup: [], canRun: false }, { status: 400 });
+  const brand = str(b.brand, 80); if (!brand) return fieldError('brand', 'Enter your brand name.', 'The brand name is what we search for in each AI answer, so it is required.');
   const prompts = (Array.isArray(b.prompts) ? b.prompts : []).map(p => str(p, 300)).filter(Boolean).slice(0, 15);
-  if (!prompts.length) return fail(400, 'Add at least one prompt to track.');
+  if (!prompts.length) return fieldError('prompts', 'Add at least one prompt to track.', 'Add the questions your buyers actually ask (one per line, up to 15). Visibility is measured per question, so at least one is required.');
   const competitors = (Array.isArray(b.competitors) ? b.competitors : []).map(c => str(c, 60)).filter(Boolean).slice(0, 8);
   const domain = str(b.domain, 200).replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
   const ownPages = new Set((Array.isArray(b.pages) ? b.pages : []).map(p => String(p).replace(/\/+$/, '')));
   const isGrounded = !!b.grounded;
-  const models = (envValue('VISIBILITY_MODELS') || envValue('AI_MODEL') || 'openai/gpt-4o-mini').split(',').map(s => s.trim()).filter(Boolean).slice(0, isGrounded && envValue('PERPLEXITY_API_KEY') ? 1 : 4);
+  const models = (envValue('VISIBILITY_MODELS') || envValue('AI_MODEL') || aiProvider()?.chain[0] || 'openai/gpt-4o-mini').split(',').map(s => s.trim()).filter(Boolean).slice(0, isGrounded && envValue('PERPLEXITY_API_KEY') ? 1 : 4);
   const limited = await consumeQuota(actor, 30, 'visibility'); if (limited) return limited;
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const find = (text: string, name: string) => { const m = new RegExp(`\\b${esc(name)}\\b`, 'i').exec(text); return m ? m.index : -1; };
@@ -51,7 +76,17 @@ export async function POST(req: Request) {
         competitors: competitors.map(c => ({ name: c, mentioned: find(a.content, c) >= 0 })), excerpt: a.content.slice(0, 1500),
         citations: a.citations.slice(0, 12), cited: citedOwn.length > 0, citedPages: citedOwn.filter(u => ownPages.has(u.replace(/\/+$/, ''))) });
     }
-    const share = results.filter(r => r.mentioned).length / results.length;
-    return NextResponse.json({ results, share, citedShare: isGrounded ? results.filter(r => r.cited).length / results.length : null, grounded: isGrounded, models: [...new Set(results.map(r => r.model))], checkedAt: new Date().toISOString() });
-  } catch (e) { await refund(actor, 'visibility'); const err = e instanceof AiError ? e : new AiError(String(e)); return fail(err.status, err.message, err.status === 503 ? ['AI_API_KEY', 'PERPLEXITY_API_KEY (for grounded)'] : undefined); }
+    const share = results.length ? results.filter(r => r.mentioned).length / results.length : 0;
+    return NextResponse.json({ results, share, citedShare: isGrounded && results.length ? results.filter(r => r.cited).length / results.length : null, grounded: isGrounded, models: [...new Set(results.map(r => r.model).filter(Boolean))], checkedAt: new Date().toISOString() });
+  } catch (e) {
+    await refund(actor, 'visibility');
+    const err = e instanceof AiError ? e : new AiError(String(e));
+    return NextResponse.json({
+      error: err.message, code: err.status === 503 ? 'ai_unavailable' : 'provider_error',
+      setup: err.status === 503 ? ['AI_API_KEY'] : [],
+      hint: err.status === 503 ? 'Visibility needs an AI provider to answer the prompts. Until one is configured you can still use Site crawl, Backlinks and the weekly Report.' : 'The AI provider rejected the request. Try again; if it keeps failing, check the provider status and model name.',
+      alternative: { tab: 'crawl', label: 'Run a site crawl instead', why: 'Technical SEO works without any AI key.' },
+      canRun: false,
+    }, { status: err.status });
+  }
 }

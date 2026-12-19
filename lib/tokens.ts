@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHmac, randomBytes } from 'node:crypto';
-import { envValue as v } from '@/lib/env';
+import { cred as v } from '@/lib/byo';
 
 /** TikTok user tokens last 24h. With TIKTOK_CLIENT_KEY/SECRET + TIKTOK_REFRESH_TOKEN (365 days) we mint a fresh one per call. */
 let tt: { token: string; exp: number } | null = null;

@@ -1,27 +1,19 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 
-/**
- * OAuth, email-confirmation and password-reset links all land here.
- * Google sign-in comes back as ?code=…; a denied or broken grant comes back as
- * ?error=access_denied (or an error_code) and is shown on the sign-in form instead
- * of a generic failure page.
- */
+/** Email confirmation, magic-link and password-recovery landing. Failures go back to the sign-in screen with a clear message. */
 export async function GET(request: NextRequest) {
-  const params = request.nextUrl.searchParams;
-  const next = params.get('next');
-  const destination = new URL(next?.startsWith('/') ? next : '/app', request.url);
-
-  const denied = params.get('error') ?? params.get('error_code');
-  const code = params.get('code');
-  if (code && !denied) {
+  const q = request.nextUrl.searchParams;
+  const code = q.get('code');
+  const next = q.get('next');
+  const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '/app';
+  if (code && !q.get('error')) {
     const supabase = await createClient();
     const { error } = await supabase.auth.exchangeCodeForSession(code);
-    if (!error) return NextResponse.redirect(destination);
+    if (!error) return NextResponse.redirect(new URL(safeNext, request.url));
   }
-
-  destination.pathname = '/app';
-  destination.search = '';
-  destination.searchParams.set('authError', denied === 'access_denied' ? 'access_denied' : 'provider');
-  return NextResponse.redirect(destination);
+  const fail = new URL('/app', request.url);
+  fail.searchParams.set('mode', 'in');
+  fail.searchParams.set('authError', 'link');
+  return NextResponse.redirect(fail);
 }

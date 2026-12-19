@@ -1,8 +1,9 @@
+import { dropConn } from '@/lib/conn';
 import { NextResponse } from 'next/server';
 import { requireActor } from '@/lib/auth';
-import { githubSession, slugify } from '@/lib/integrations';
+import { githubToken, slugify } from '@/lib/integrations';
 import { fail, readJson, str } from '@/lib/http';
-import { featureStatus } from '@/lib/env';
+import { withActorCreds } from '@/lib/byo';
 import { cleanFiles, type AppFile } from '@/lib/appfiles';
 export const runtime = 'nodejs';
 
@@ -12,21 +13,21 @@ async function gh(token: string, path: string, init?: RequestInit) {
 }
 
 export async function GET() {
-  const f = featureStatus().github; const s = f.ok ? await githubSession().catch(() => null) : null;
-  return NextResponse.json({ configured: f.ok, connected: !!s, login: s?.login ?? null });
+  const actor = await requireActor(); if (actor instanceof NextResponse) return actor;
+  const s = await withActorCreds(actor, () => githubToken().catch(() => null));
+  return NextResponse.json({ configured: !!s, connected: !!s, login: s?.login ?? null });
 }
 
 export async function POST(req: Request) {
   const actor = await requireActor(); if (actor instanceof NextResponse) return actor;
-  if (!featureStatus().github.ok) return fail(503, 'GitHub is not configured. Add GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and SESSION_SECRET.', featureStatus().github.missing);
-  const s = await githubSession(); if (!s) return fail(401, 'Connect your GitHub account first.');
+  const s = await withActorCreds(actor, () => githubToken().catch(() => null)); if (!s) return fail(401, 'Connect GitHub or save a personal access token in Integrations first.');
   const b = await readJson(req); if (!b) return fail(400, 'Request body must be JSON.');
   let files: AppFile[];
   try { files = b.files ? cleanFiles(b.files) : [{ path: 'index.html', content: str(b.html, 2_000_000) }]; } catch (e) { return fail(400, e instanceof Error ? e.message : String(e)); }
   if (!files[0]?.content) return fail(400, 'Nothing to push yet. Generate an app first.');
   const repo = slugify(str(b.repo, 100));
   let r = await gh(s.token, `/repos/${s.login}/${repo}`);
-  if (r.status === 401) { const x = fail(401, 'GitHub revoked this token. Reconnect GitHub in Integrations.'); x.cookies.delete('kx_gh'); return x; }
+  if (r.status === 401) { const x = fail(401, 'GitHub revoked this token. Reconnect GitHub in Integrations.'); x.cookies.delete('kx_gh'); await dropConn('kx_gh'); return x; }
   if (r.status === 404) {
     r = await gh(s.token, '/user/repos', { method: 'POST', body: JSON.stringify({ name: repo, private: b.private !== false, auto_init: true, description: 'Built with Ikarvo' }) });
     if (!r.ok) return fail(r.status, `GitHub refused to create the repo: ${r.data?.message ?? r.status}`);

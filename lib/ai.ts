@@ -1,145 +1,89 @@
 import 'server-only';
-import { aiPreset, envValue } from '@/lib/env';
-import { recordLastAnswered } from '@/lib/aiLastModel';
+import { envValue } from '@/lib/env';
+import { aiProvider, validModel } from '@/lib/aiprovider';
 
 export class AiError extends Error { constructor(message: string, public status = 502) { super(message); } }
 
-type ChatOpts = { system: string; user: string; temperature?: number; maxTokens?: number; json?: boolean; model?: string };
-
-// Providers (Gemini, OpenAI, OpenRouter) return 429/5xx under load or when a model's quota is spent.
-const RETRYABLE = new Set([429, 500, 502, 503, 504]);
-// A 403 can mean the whole key is blocked, or just that this one model is closed to new accounts. Only the second
-// case should move on to the next model instead of ending the call.
-const MODEL_ONLY_403 = /model|not available to accounts|does not exist|not found|deprecated|use .* instead/i;
-const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
-/** Models this process has learned it cannot use, so every later call skips them instead of paying for the refusal. */
-const unavailable = new Set<string>();
-
-/** The configured chain: AI_MODEL first, then AI_FALLBACK_MODELS. Quotas are per model, so one exhausted model must not take the product down. */
-export function aiModels(base?: string) {
-  const preset = aiPreset();
-  const primary = base || envValue('AI_MODEL') || preset?.models[0] || 'openai/gpt-4o-mini';
-  const configured = (envValue('AI_FALLBACK_MODELS') || '').split(',').map(m => m.trim()).filter(Boolean);
-  // A preset knows the rest of its own model family, so naming the provider is enough to get a working chain.
-  const fallbacks = configured.length ? configured : (preset?.models.slice(1) ?? []);
-  const chain = [primary, ...fallbacks.filter(m => m !== primary)].filter(m => !unavailable.has(m)).slice(0, 4);
-  // If every configured model is known-bad, still return them: a stale refusal is better than no attempt at all.
-  if (!chain.length) return { primary, fallbacks: [primary], chain: [primary], provider: preset?.label ?? null };
-  return { primary: chain[0], fallbacks: chain.slice(1), chain, provider: preset?.label ?? null };
-}
-
-/** Base URL, token parameter name and temperature bounds: per provider, and every value can be overridden by env. */
-function aiRuntime() {
-  const preset = aiPreset();
-  return {
-    base: (envValue('AI_BASE_URL') || preset?.baseUrl || 'https://openrouter.ai/api/v1').replace(/\/+$/, ''),
-    tokenParam: preset?.tokenParam ?? 'max_tokens',
-    // Sending a temperature the provider rejects fails the whole call, so clamp instead of trusting the caller.
-    temperature: (t: number) => {
-      const [lo, hi] = preset?.temperature ?? [-Infinity, Infinity];
-      return Math.min(Math.max(t, lo), hi);
-    },
-  };
-}
-
-function modelChain(explicit?: string) {
-  const { primary, fallbacks } = aiModels(explicit);
-  return [primary, ...fallbacks];
-}
-
-/** The useful part of a provider error sits in different places; an empty string here used to reach the user as "unknown error". */
-async function providerError(res: Response) {
-  const body = await res.text().catch(() => '');
-  try {
-    const j = JSON.parse(body) as { error?: { message?: unknown; status?: unknown }; message?: unknown };
-    const m = j?.error?.message ?? j?.error?.status ?? j?.message;
-    // Some providers (Inception among them) nest an object here, which used to reach the user as "[object Object]".
-    return (typeof m === 'string' ? m : m ? JSON.stringify(m) : body).slice(0, 220);
-  } catch { return body.slice(0, 220); }
-}
-
-export async function chat(opts: ChatOpts) {
-  const key = envValue('AI_API_KEY') || envValue('INCEPTION_API_KEY');
-  if (!key) throw new AiError('AI is not configured. Add AI_API_KEY (e.g. an OpenRouter key) to .env.local and restart.', 503);
-  const { base, tokenParam, temperature } = aiRuntime();
+export async function chat(opts: { system: string; user: string; temperature?: number; maxTokens?: number; json?: boolean; model?: string; signal?: AbortSignal }) {
+  const provider = aiProvider();
+  if (!provider) throw new AiError('AI generation is coming soon. We will email you when it is switched on for your workspace.', 503);
+  const { key, base } = provider;
+  // A caller-supplied model wins only when this provider can actually run it; invalid ids are
+  // dropped here instead of failing upstream and silently falling back to a weaker model.
+  const chain = [validModel(provider.id, opts.model), ...provider.chain].filter((m, i, a) => m && a.indexOf(m) === i);
   const headers: Record<string, string> = { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` };
   if (envValue('AI_HTTP_REFERER')) headers['HTTP-Referer'] = envValue('AI_HTTP_REFERER');
   if (envValue('AI_APP_TITLE')) headers['X-Title'] = envValue('AI_APP_TITLE');
-  const deadline = Date.now() + 240_000; // the routes cap at 300s, so leave room to answer
-  const tried: string[] = [];
-  let status = 0; let message = '';
-  for (const model of modelChain(opts.model)) {
-    const payload = JSON.stringify({ model, temperature: temperature(opts.temperature ?? 0.5), [tokenParam]: opts.maxTokens ?? 3000,
-      ...(opts.json ? { response_format: { type: 'json_object' } } : {}),
-      messages: [{ role: 'system', content: opts.system }, { role: 'user', content: opts.user }] });
-    let res: Response | null = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        res = await fetch(`${base}/chat/completions`, { method: 'POST', headers, signal: AbortSignal.timeout(90_000), body: payload });
-      } catch (e) {
-        const m = e instanceof Error ? e.message : String(e);
-        // A model that hangs (rather than answering 429) would burn the whole budget, so treat it like a failure
-        // of that model and let the chain move on.
-        if (/timeout|abort/i.test(m)) { status = 504; message = `no response within 90s`; break; }
-        if (attempt === 0) { await sleep(1500); continue; }
-        throw new AiError(`Could not reach the AI provider: ${m}`);
-      }
-      if (res.ok) break;
-      status = res.status; message = await providerError(res);
-      if (!RETRYABLE.has(status) || attempt === 1) break;
-      // Rate limits are usually per minute, so they need a longer wait than a one-off 5xx.
-      await sleep(status === 429 ? 6000 : 1200);
+  let last: AiError | null = null;
+  for (const model of chain) {
+    let res: Response;
+    try {
+      res = await fetch(`${base}/chat/completions`, {
+        method: 'POST', headers, signal: opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000),
+        body: JSON.stringify({ model, temperature: opts.temperature ?? 0.5, max_tokens: opts.maxTokens ?? 3000,
+          ...(opts.json ? { response_format: { type: 'json_object' } } : {}),
+          messages: [{ role: 'system', content: opts.system }, { role: 'user', content: opts.user }] }),
+      });
+    } catch (e) {
+      const m = e instanceof Error ? e.message : String(e);
+      last = new AiError(/timeout|abort/i.test(m) ? 'The AI took too long to answer. Please try again.' : 'Could not reach the AI service. Please try again in a moment.');
+      continue;
     }
-    if (res?.ok) {
-      const data = await res.json().catch(() => ({}));
-      const choice = data?.choices?.[0];
-      const content = choice?.message?.content;
-      // An empty completion is a per-model failure, not a reason to give up: the next model often answers.
-      if (typeof content !== 'string' || !content.trim()) {
-        status = 502; message = 'the model returned an empty reply'; tried.push(`${model} (empty)`);
-        if (Date.now() > deadline) break;
-        continue;
-      }
-      const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : '';
-      await recordLastAnswered(model);
-      return { content: content.trim(), model, finishReason };
+    const data = await res.json().catch(() => ({}));
+    const err = Array.isArray(data) ? data[0]?.error : data?.error;
+    if (res.status === 429 || res.status === 503 || res.status === 404 || res.status >= 500) {
+      // Busy, rate-limited or retired model: try the next model in the chain.
+      last = new AiError(res.status === 429 ? 'Our AI is getting a lot of requests right now. Please wait a minute and try again.' : 'The AI service is busy right now. Please try again in a minute.', res.status === 429 ? 429 : 503);
+      continue;
     }
-    tried.push(`${model} (${status})`);
-    // One closed model is not a closed key: remember it and let the next model answer.
-    if (status === 403 && MODEL_ONLY_403.test(message)) { unavailable.add(model); continue; }
-    // A key or billing problem is not per-model, so spend no further models on it.
-    if (status === 401 || status === 402 || status === 403) break;
-    if (Date.now() > deadline) break;
+    if (!res.ok) throw new AiError(res.status === 401 || res.status === 403 ? 'AI is temporarily unavailable. We are on it, please try again later.' : `The AI could not complete this request (${res.status}). ${err?.message ? String(err.message).slice(0, 160) : ''}`.trim(), res.status === 400 ? 400 : 502);
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content.trim()) { last = new AiError('The AI returned an empty response. Please try again.'); continue; }
+    // finish_reason === 'length' means the provider cut the answer off: callers can retry with a smaller ask.
+    return { content: content.trim(), model, finish: String(data?.choices?.[0]?.finish_reason ?? '') };
   }
-  const hint = status === 429
-    ? ' The provider is rate limiting this key — check the model quota, or set AI_FALLBACK_MODELS to models with headroom.'
-    : RETRYABLE.has(status) ? ' The provider is busy right now — try again in a few seconds.' : '';
-  throw new AiError(`AI provider error (${status}): ${message || 'unknown error'}.${hint}${tried.length > 1 ? ` Tried: ${tried.join(', ')}.` : ''}`,
-    status === 401 || status === 402 ? 400 : 502);
-}
-
-/** chat() + parseJson(): one corrective retry when the model returns truncated or malformed JSON. */
-export async function chatJson<T>(opts: { system: string; user: string; temperature?: number; maxTokens?: number; model?: string }): Promise<{ data: T; model: string }> {
-  const first = await chat({ ...opts, json: true });
-  try { return { data: parseJson<T>(first.content), model: first.model }; }
-  catch (e) {
-    if (!(e instanceof AiError)) throw e;
-    const again = await chat({ ...opts, json: true, temperature: Math.min(opts.temperature ?? 0.5, 0.3),
-      user: `${opts.user}\n\nYour previous reply could not be used (${e.message}). Return the complete JSON object again: compact, valid, nothing truncated, no commentary.` });
-    return { data: parseJson<T>(again.content), model: again.model };
-  }
+  throw last ?? new AiError('The AI service is busy right now. Please try again in a minute.', 503);
 }
 
 export function parseJson<T>(text: string): T {
   const cleaned = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const start = cleaned.indexOf('{'); const end = cleaned.lastIndexOf('}');
-  if (start < 0) throw new AiError('The AI response was not valid JSON. Try again.');
+  if (start < 0 || end < start) throw new AiError('The AI response was not valid JSON. Try again.');
   try { return JSON.parse(cleaned.slice(start, end + 1)) as T; }
-  catch {
-    // Most parse failures are output that stopped mid-file at the token limit. Say so instead of blaming the format.
-    const truncated = !/}\s*$/.test(cleaned.slice(start));
-    throw new AiError(truncated
-      ? 'The build was cut off before it finished. Try again, or ask for fewer pages in one pass.'
-      : 'The AI response was not valid JSON. Try again.');
-  }
+  catch { throw new AiError('The AI response was not valid JSON. Try again.'); }
 }
+
+/** Top-level keys a prompt's "Return strict JSON {...}" schema asks for, e.g. {"drafts":[...]} → ['drafts']. */
+export function schemaKeys(system: string): string[] {
+  const m = /JSON\s*(?:object\s*)?(?:of the form\s*|like\s*)?:?\s*(\{[\s\S]*)/i.exec(system); if (!m) return [];
+  let depth = 0; const keys: string[] = []; const s = m[1];
+  for (let i = 0; i < s.length && i < 4000; i++) { const c = s[i];
+    if (c === '{' || c === '[') depth++; else if (c === '}' || c === ']') { depth--; if (depth <= 0) break; }
+    else if (c === '"' && depth === 1) { const e = s.indexOf('"', i + 1); const k = s.slice(i + 1, e); i = e; if (/^\s*:/.test(s.slice(e + 1)) && /^\w+$/.test(k)) keys.push(k); } }
+  return [...new Set(keys)];
+}
+
+/**
+ * JSON call with validation: parse, check required keys (default: inferred from the prompt schema) and an optional
+ * validator, and on failure retry with the error fed back so the model repairs its output. Model fallback lives in chat().
+ */
+export async function chatJson<T = Record<string, unknown>>(opts: Parameters<typeof chat>[0] & { required?: string[]; validate?: (r: T) => string | null; retries?: number }): Promise<{ result: T; model: string }> {
+  const required = opts.required ?? schemaKeys(opts.system);
+  let user = opts.user; let lastErr = 'invalid output'; let best: { result: T; model: string } | null = null;
+  for (let attempt = 0; attempt <= (opts.retries ?? 2); attempt++) {
+    const { content, model } = await chat({ ...opts, user, json: true, temperature: attempt ? Math.min(opts.temperature ?? 0.5, 0.3) : opts.temperature });
+    let r: T | null = null;
+    try { r = parseJson<T>(content); } catch { lastErr = 'The output was not valid JSON.'; }
+    if (r) { best = { result: r, model };
+      const missing = required.filter(k => (r as Record<string, unknown>)[k] == null || (Array.isArray((r as Record<string, unknown>)[k]) && !((r as Record<string, unknown>)[k] as unknown[]).length));
+      lastErr = missing.length ? `Missing or empty required field(s): ${missing.join(', ')}.` : (opts.validate?.(r) ?? '');
+      if (!lastErr) return { result: r, model };
+    }
+    user = `${opts.user}\n\nYOUR PREVIOUS ANSWER WAS REJECTED: ${lastErr} Return ONLY one valid JSON object that exactly follows the schema in the instructions, with every field filled.`;
+  }
+  if (best && !/JSON/.test(lastErr)) return best; // usable but imperfect beats an error
+  throw new AiError(`The AI could not produce a valid answer (${lastErr}). Please try again.`);
+}
+
+/** Drop-in for chat({json:true}) that validates and repairs; returns the JSON re-serialised so callers can keep parseJson. */
+export async function chatChecked(opts: Parameters<typeof chatJson>[0]) { const { result, model } = await chatJson(opts); return { content: JSON.stringify(result), model }; }
