@@ -98,6 +98,12 @@ export default function Onboarding({ settings, saveSettings, onDone, addMode, on
     await afterBrief();
     setStep('socials');
   }
+  async function skipWebsite() {
+    const name = url.trim() || 'My product';
+    await keep({ url: '', notes: 'Pre-launch / no website yet', docs: undefined }, name);
+    say('No website yet — saved. Build your first page in Build Studio, then add the URL here for a full audit.', 'warn');
+    setStep('socials');
+  }
   async function finishSocials(skip: boolean) { const s = cachedSettings(); const next = { ...s, company: { ...s.company, x: skip ? s.company.x : x.replace(/^@/, ''), linkedin: skip ? s.company.linkedin : li } }; await saveSettings(next); say(skip ? 'No handles added. Voice will come from your site copy.' : `Saved handles: ${[x && `@${x.replace(/^@/, '')}`, li].filter(Boolean).join(', ')}`, 'ok'); setStep('connect'); }
   async function finish(openPlan = false) { const s = cachedSettings(); await saveSettings({ ...s, onboarded: true }); await store.save('logs', { title: `Onboarding ${url}`, data: { lines: log, at: now() } }); window.dispatchEvent(new Event('ikarvo:brand')); if (openPlan && onOpenPlan) onOpenPlan(); else onDone(); }
 
@@ -107,7 +113,8 @@ export default function Onboarding({ settings, saveSettings, onDone, addMode, on
       {step === 'url' && <><h1 className="display">Start with your website.</h1><p className="muted">We read it the way a new marketing hire would: pages, speed, design, positioning, competitors. Then every agent works from what we learn. Nothing is published without your approval.</p>
         <form className="url-row" onSubmit={e => { e.preventDefault(); if (url.trim()) run(); }}><input className="input" autoFocus placeholder="yourproduct.com" value={url} onChange={e => setUrl(e.target.value)} /><button className="btn primary" disabled={!url.trim()}>Analyze</button>{onCancel && <button type="button" className="btn ghost" onClick={onCancel}>Cancel</button>}</form>
         <ErrorNote error={error} onClose={() => setError(null)} />
-        {!status.ai.ok && <p className="small muted">The audit, crawl, design and speed checks run now. AI-written documents are coming soon.</p>}</>}
+        {!status.ai.ok && <p className="small muted">The audit, crawl, design and speed checks run now. AI-written documents are coming soon.</p>}
+        <p className="small muted">No website yet? <button type="button" className="plain" style={{textDecoration:'underline'}} onClick={skipWebsite}>Start without one</button> — build first, audit later.</p></>}
       {step !== 'url' && <div className="agentlog" ref={box} data-tour="log">{log.map((l, i) => <div key={i} className={`ll ${l.tone}`}><span>{new Date(l.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>{l.text}</div>)}{(step === 'run' || step === 'brief-failed') && <div className="ll run"><span className="spin" />{step === 'brief-failed' ? 'stopped' : 'working…'}</div>}</div>}
       {step === 'brief-failed' && <div className="stepbox"><h3>The strategy brief didn&apos;t finish</h3>
         <p className="small muted">Your site audit, design signals and speed scores are saved. Only the AI-written brief failed{briefError ? `: ${briefError}` : '.'}</p>

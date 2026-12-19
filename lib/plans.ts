@@ -17,8 +17,21 @@ export const ADDONS = [
 ];
 export const isPlanId = (x: unknown): x is PlanId => TIERS.some(t => t.id === x);
 export const tierOf = (id: string) => TIERS.find(t => t.id === id) ?? TIERS[0];
-export const checkoutReady = () => !!(v('STRIPE_SECRET_KEY') && v('STRIPE_PRICE_ID'));
+export const checkoutReady = () => !!(v('STRIPE_SECRET_KEY') && TIERS.some(t => stripePriceId(t.id, 'monthly') || stripePriceId(t.id, 'annual')));
 export function plans(): { plans: Plan[]; addons: typeof ADDONS; checkout: boolean; configurable: string[] } {
-  return { checkout: checkoutReady(), addons: ADDONS, configurable: ['STRIPE_SECRET_KEY', 'STRIPE_PRICE_ID'],
+  return { checkout: checkoutReady(), addons: ADDONS, configurable: ['STRIPE_SECRET_KEY', ...stripePriceEnvNames()],
     plans: TIERS.map(t => ({ ...t, price: t.monthly ? `$${t.monthly}/mo` : 'Free' })) };
 }
+
+export type Cycle = 'monthly' | 'annual';
+/** Stripe Price id for a plan+cycle. Env: STRIPE_PRICE_<PLAN>_<CYCLE>, legacy STRIPE_PRICE_ID = Pro monthly. */
+export function stripePriceId(plan: PlanId, cycle: Cycle): string {
+  if (plan === 'free') return '';
+  return v(`STRIPE_PRICE_${plan.toUpperCase()}_${cycle.toUpperCase()}`) || (plan === 'pro' && cycle === 'monthly' ? v('STRIPE_PRICE_ID') : '');
+}
+export function planForPriceId(priceId: string): PlanId | null {
+  if (!priceId) return null;
+  for (const t of TIERS) for (const c of ['monthly', 'annual'] as Cycle[]) if (stripePriceId(t.id, c) === priceId) return t.id;
+  return null;
+}
+export const stripePriceEnvNames = () => TIERS.filter(t => t.id !== 'free').flatMap(t => [`STRIPE_PRICE_${t.id.toUpperCase()}_MONTHLY`, `STRIPE_PRICE_${t.id.toUpperCase()}_ANNUAL`]);

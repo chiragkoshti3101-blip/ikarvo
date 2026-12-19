@@ -14,6 +14,7 @@ import { findingsSummary } from '@/lib/cmo/seo';
 import { appendSources, sourcesFromTool, type Source } from './sources';
 
 type Call = { name: string; args?: Record<string, unknown> };
+type McpCatalog = { url: string; title?: string; tools: { name: string; description?: string; destructive?: boolean }[] };
 type Ctx = { name?: string; category?: string; domain?: string; brief?: string };
 const TOOLS = `TOOLS you can call (live data; use them instead of guessing whenever the user asks about competitors, the market, threads, links, rankings or their site):
 - web_search {"q": string} — live web results
@@ -70,9 +71,14 @@ export async function POST(req: Request) {
   if (!msgs.length) return fail(400, 'Say something first.');
   const limited = await consumeQuota(actor, 30, 'chat'); if (limited) return limited;
   const pr = (b.product && typeof b.product === 'object' ? b.product : {}) as Record<string, unknown>;
+  const mcpCatalog: McpCatalog[] = (Array.isArray(b.mcp) ? b.mcp : []).slice(0, 5).map((m: Record<string, unknown>) => ({
+    url: str(m.url, 500), title: str(m.title, 100),
+    tools: (Array.isArray(m.tools) ? m.tools : []).slice(0, 30).map((t: Record<string, unknown>) => ({ name: str(t.name, 128), description: str(t.description, 200), destructive: t.destructive === true })).filter(t => t.name),
+  })).filter(m => m.url && m.tools.length);
+  const mcpPrompt = mcpCatalog.length ? `\nUSER MCP TOOLS (allowlisted by the user; you may PROPOSE a call, the user confirms before anything runs — never claim it ran):\n${mcpCatalog.map(m => `${m.title || m.url} (${m.url}): ${m.tools.map(t => `${t.name}${t.destructive ? ' [destructive]' : ''} — ${t.description || ''}`).join('; ')}`).join('\n')}\nTo propose, add "mcp_calls":[{"url":server url,"tool":name,"args":{...},"why":"one line"}] (max 2) to your JSON reply and explain in reply that confirmation is needed.` : '';
   try {
     const ask = (extra: string) => chat({ json: true, temperature: 0.5, maxTokens: 1800,
-      system: `You are the user's AI CMO inside Ikarvo. ${NO_HYPE} Ground every answer in the CONTEXT; if something is missing, say which document or connection would fix it. You never publish or send anything; you propose actions the user clicks. Saved agent RESULTS in the context are what the user's agents already found; use them and refer to them.\n${TOOLS}
+      system: `You are the user's AI CMO inside Ikarvo. ${NO_HYPE} Ground every answer in the CONTEXT; if something is missing, say which document or connection would fix it. You never publish or send anything; you propose actions the user clicks. Saved agent RESULTS in the context are what the user's agents already found; use them and refer to them.\n${TOOLS}${mcpPrompt}
 For paid social, the "meta" tab runs real Meta (Facebook/Instagram) ads: AI audience targeting resolved via Meta's targeting search, reach estimates, Ad Studio videos as creatives, campaigns created PAUSED, insights (spend, reach, CTR, CPA) and optimisation advice. Suggest it with kind "tab", tab "meta" when the user asks about ads; launching always needs their explicit confirmation there.
 Language: ${str(b.language, 40) || 'English'}. Address the user as ${str(b.callMe, 50) || 'you'}${str(b.role, 100) ? ` (${str(b.role, 100)})` : ''}.
 Return strict JSON: {"reply": markdown string, "actions": [{"label": string, "kind": "${KINDS}", "prompt"?: string, "angle"?: string, "text"?: string, "channel"?: string, "topic"?: string, "goal"?: string, "tab"?: one of ${TABS}}] (0-3 items, only when genuinely useful), "suggestions": [3 short follow-up questions], "memory": string|null (one durable fact about the user/business worth remembering, else null)}`,
@@ -100,7 +106,15 @@ Return strict JSON: {"reply": markdown string, "actions": [{"label": string, "ki
     const reply = (typeof r.reply === 'string' ? r.reply : '').trim() || 'I gathered the data but could not summarise it. Please ask again.';
     // Ground answers: if the model forgot citations, append the tool URLs deterministically (replies already citing 2+ URLs stay untouched).
     const grounded = sources.length ? appendSources(reply, sources, bp.domain) : reply;
-    delete r.tool_calls;
-    return NextResponse.json({ ...r, reply: grounded, tools: used, model });
+    const rawMcp = (r as { mcp_calls?: unknown }).mcp_calls;
+    const pendingMcp = (Array.isArray(rawMcp) ? rawMcp : []).slice(0, 2).flatMap((c: Record<string, unknown>) => {
+      const url = str(c?.url, 500), tool = str(c?.tool, 128);
+      const server = mcpCatalog.find(m => m.url === url && m.tools.some(t => t.name === tool));
+      if (!server) return [];
+      const args = c.args && typeof c.args === 'object' && !Array.isArray(c.args) && JSON.stringify(c.args).length <= 8000 ? c.args : {};
+      return [{ url, tool, args, why: str(c.why, 200), destructive: server.tools.find(t => t.name === tool)?.destructive === true, title: server.title || url }];
+    });
+    delete r.tool_calls; delete (r as { mcp_calls?: unknown }).mcp_calls;
+    return NextResponse.json({ ...r, reply: grounded, tools: used, model, pendingMcp });
   } catch (e) { await refund(actor, 'chat'); const err = e instanceof AiError ? e : new AiError(String(e)); return fail(err.status, err.message, err.status === 503 ? ['AI_API_KEY'] : undefined); }
 }

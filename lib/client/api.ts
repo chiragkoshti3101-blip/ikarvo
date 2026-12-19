@@ -1,10 +1,16 @@
 export class ApiError extends Error { constructor(message: string, public setup?: string[], public status = 0) { super(message); } }
 
 export async function api<T>(url: string, body?: unknown): Promise<T> {
-  const r = await fetch(url, body === undefined ? { cache: 'no-store' } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let r: Response;
+  try {
+    r = await fetch(url, { ...(body === undefined ? { cache: 'no-store' as const } : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), signal: AbortSignal.timeout(180_000) });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'TimeoutError') throw new ApiError('That took too long and timed out. Check your connection and try again — nothing was charged for a failed action.', undefined, 408);
+    throw new ApiError('Network error — you appear to be offline or the server is unreachable. Try again in a moment.', undefined, 0);
+  }
   const d = await r.json().catch(() => ({}));
   if (body !== undefined && typeof window !== 'undefined') window.dispatchEvent(new Event('ikarvo:credits'));
-  if (!r.ok) throw new ApiError(d.error || `Request failed (${r.status}).`, d.setup, r.status);
+  if (!r.ok) throw new ApiError(d.error || (r.status === 429 ? 'Too many requests — wait a minute and try again.' : r.status >= 500 ? 'Server error. Try again; if it keeps happening, contact support.' : `Request failed (${r.status}).`), d.setup, r.status);
   return d as T;
 }
 

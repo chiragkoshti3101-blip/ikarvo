@@ -4,6 +4,7 @@ import { Instrument_Serif, Hanken_Grotesk, JetBrains_Mono } from 'next/font/goog
 import './globals.css';
 import { THEME_BOOT } from '@/components/ThemeToggle';
 import CookieNotice from '@/components/CookieNotice';
+import AnalyticsBeacon from '@/components/AnalyticsBeacon';
 import { appUrl } from '@/lib/env';
 
 const display = Instrument_Serif({ subsets: ['latin'], weight: '400', style: ['normal', 'italic'], variable: '--font-display' });
@@ -25,5 +26,5 @@ export const metadata: Metadata = {
 export const viewport = { width: 'device-width', initialScale: 1, themeColor: '#14120f' };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
-  return <html lang="en" suppressHydrationWarning className={`${display.variable} ${sans.variable} ${mono.variable}`}><head><script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} /></head><body>{children}<CookieNotice /></body></html>;
+  return <html lang="en" suppressHydrationWarning className={`${display.variable} ${sans.variable} ${mono.variable}`}><head><script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} /></head><body>{children}<AnalyticsBeacon /><CookieNotice /></body></html>;
 }

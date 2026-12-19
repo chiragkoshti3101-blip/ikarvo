@@ -10,7 +10,9 @@ import { AGENTS, type Settings } from '@/lib/client/settings';
 import { briefFor, type Brand } from '../growth/useBrand';
 
 type Action = { label: string; kind: Handoff['kind']; prompt?: string; angle?: string; text?: string; channel?: string; topic?: string; goal?: string; tab?: string };
-type Msg = { role: 'user' | 'cmo'; content: string; actions?: Action[]; tools?: string[]; at: string };
+type PendingMcp = { url: string; tool: string; args: Record<string, unknown>; why?: string; destructive?: boolean; title?: string };
+type Msg = { role: 'user' | 'cmo'; content: string; actions?: Action[]; tools?: string[]; pendingMcp?: PendingMcp[]; at: string };
+type McpDoc = { url: string; tools: { name: string; description?: string; annotations?: { destructiveHint?: boolean } }[]; allowlist?: string[] };
 type Thread = { messages: Msg[] };
 const SUGGEST = ["What's my 30-day plan, in order of impact?", 'Who exactly is my best customer, and what pain do I lead with?', 'How do I stand out from my competitors?', 'Rewrite my one-liner three ways', 'What should I fix on my site first?', 'How do I grow organic traffic in the next 90 days?', 'Write a LinkedIn post about our launch'];
 const CHIPS = [['Plan next 30 days', "Plan my next 30 days. Prioritize by impact and effort."], ['Find my customer', 'Describe my best customer and where to find them.'], ['Compare with competitors', 'Compare us with my competitors and tell me where we win.']];
@@ -36,11 +38,11 @@ export default function Chat({ brand, docs, settings, onClose, onPlan }: { brand
   const [threads, setThreads] = useState<Doc<Thread>[]>([]); const [cur, setCur] = useState<Doc<Thread> | null>(null); const [msgs, setMsgs] = useState<Msg[]>([]);
   const [input, setInput] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState<unknown>(null); const [focus, setFocus] = useState(false); const [hi, setHi] = useState(0);
   const [history, setHistory] = useState(false); const [suggest, setSuggest] = useState<string[]>(SUGGEST); const [attach, setAttach] = useState<{ name: string; text: string } | null>(null);
-  const [memories, setMemories] = useState<Doc<{ text: string }>[]>([]); const [skills, setSkills] = useState<Doc<{ name: string; body: string }>[]>([]);
+  const [memories, setMemories] = useState<Doc<{ text: string }>[]>([]); const [skills, setSkills] = useState<Doc<{ name: string; body: string }>[]>([]); const [mcpDocs, setMcpDocs] = useState<Doc<McpDoc>[]>([]); const [mcpToken, setMcpToken] = useState(''); const [mcpBusy, setMcpBusy] = useState('');
   const list = useRef<HTMLDivElement>(null); const box = useRef<HTMLTextAreaElement>(null);
   const hasPlan = !!brand?.docs?.plan?.length;
   const missing = DOC_NAMES.filter(n => !docs[n]);
-  useEffect(() => { store.list<Thread>('chats').then(setThreads).catch(() => {}); store.list<{ text: string }>('memories').then(setMemories).catch(() => {}); store.list<{ name: string; body: string }>('skills').then(setSkills).catch(() => {}); }, [store]);
+  useEffect(() => { store.list<Thread>('chats').then(setThreads).catch(() => {}); store.list<{ text: string }>('memories').then(setMemories).catch(() => {}); store.list<{ name: string; body: string }>('skills').then(setSkills).catch(() => {}); store.list<McpDoc>('mcp').then(setMcpDocs).catch(() => {}); }, [store]);
   useEffect(() => { list.current?.scrollTo({ top: 1e6, behavior: 'smooth' }); }, [msgs, busy]);
   const mentionables = useMemo(() => [...Object.keys(docs), ...AGENTS.map(a => a.name)], [docs]);
   const at = input.match(/@([\w ]*)$/); const mentionList = at ? mentionables.filter(m => m.toLowerCase().startsWith(at[1].toLowerCase())).slice(0, 6) : [];
@@ -77,7 +79,8 @@ export default function Chat({ brand, docs, settings, onClose, onPlan }: { brand
       const grounded = next.map(m => ({ role: m.role, content: m.content }));
       const note = contextNote(); if (note) grounded[grounded.length - 1] = { role: 'user', content: `${grounded[grounded.length - 1].content}\n\n${note}` };
       if (attach) grounded.push({ role: 'user', content: `Attached file ${attach.name}:\n${attach.text.slice(0, 8000)}` });
-      const r = await api<{ reply: string; actions?: Action[]; suggestions?: string[]; memory?: string | null; tools?: { name: string; args?: Record<string, unknown> }[] }>('/api/cmo/chat', {
+      const r = await api<{ reply: string; actions?: Action[]; suggestions?: string[]; memory?: string | null; tools?: { name: string; args?: Record<string, unknown> }[]; pendingMcp?: PendingMcp[] }>('/api/cmo/chat', {
+        mcp: mcpDocs.map(m => ({ url: m.data.url, title: m.title, tools: m.data.tools.filter(t => (m.data.allowlist ?? []).includes(t.name)).map(t => ({ name: t.name, description: t.description, destructive: !!t.annotations?.destructiveHint })) })).filter(m => m.tools.length),
         product: { name: brand?.docs?.product?.name, category: brand?.docs?.product?.category, url: brand?.url }, results,
         messages: grounded,
         brief: briefFor(brand), docs: focusDoc && docs[focusDoc] ? { [focusDoc]: docs[focusDoc] } : docs, focus: focusDoc, memories: memories.map(m => m.data.text), skills: skills.map(s => `${s.data.name}: ${s.data.body.slice(0, 1500)}`),
@@ -85,11 +88,22 @@ export default function Chat({ brand, docs, settings, onClose, onPlan }: { brand
       const actions = (r.actions ?? []).filter(a => toHandoff(a)).slice(0, 3);
       if ((!hasPlan || asksPlan(text)) && !actions.some(a => a.kind === 'tab' && a.tab === 'strategy'))
         actions.unshift({ ...PLAN_TAB, label: hasPlan ? 'Open the 30-day plan' : 'Create the 30-day plan' });
-      const reply: Msg = { role: 'cmo', content: r.reply, tools: (r.tools ?? []).map(t => `${t.name.replace(/_/g, ' ')}${t.args && Object.values(t.args)[0] ? `: ${String(Object.values(t.args)[0]).slice(0, 40)}` : ''}`), actions: actions.slice(0, 3), at: new Date().toISOString() }; const all = [...next, reply]; setMsgs(all); setAttach(null);
+      const reply: Msg = { role: 'cmo', content: r.reply, tools: (r.tools ?? []).map(t => `${t.name.replace(/_/g, ' ')}${t.args && Object.values(t.args)[0] ? `: ${String(Object.values(t.args)[0]).slice(0, 40)}` : ''}`), actions: actions.slice(0, 3), pendingMcp: r.pendingMcp ?? [], at: new Date().toISOString() }; const all = [...next, reply]; setMsgs(all); setAttach(null);
       if (r.suggestions?.length) setSuggest(r.suggestions.slice(0, 6));
       if (r.memory) { const m = await store.save<{ text: string }>('memories', { title: r.memory.slice(0, 60), data: { text: r.memory } }); setMemories(x => [m, ...x]); }
       const d = await store.save<Thread>('chats', { id: cur?.id, title: (cur?.title || next[0].content).slice(0, 80), data: { messages: all } }); setCur(d); setThreads(t => [d, ...t.filter(x => x.id !== d.id)]);
     } catch (e) { setError(e); setMsgs(msgs); setInput(text); } finally { setBusy(false); }
+  }
+  /** CMO proposed an MCP call: nothing runs until the user confirms here. Result goes back into chat. */
+  async function confirmMcp(call: PendingMcp) {
+    setMcpBusy(call.tool); setError(null);
+    try {
+      const r = await api<{ isError: boolean; content: { text: string }[]; structured?: string }>('/api/mcp', { action: 'call', url: call.url, token: mcpToken, tool: call.tool, arguments: call.args, confirm: true, allowlisted: true });
+      const text = [...r.content.map(c => c.text), ...(r.structured ? [r.structured] : [])].join('\n\n').slice(0, 6000) || '(empty result)';
+      setMsgs(ms => ms.map(m => ({ ...m, pendingMcp: (m.pendingMcp ?? []).filter(c => !(c.url === call.url && c.tool === call.tool)) })));
+      toast(r.isError ? `${call.tool} reported an error` : `${call.tool} finished`, r.isError ? 'err' : 'ok');
+      await send(`MCP tool ${call.tool} on ${call.title || call.url} ${r.isError ? 'reported an error' : 'returned'}:\n${text}\n\nUse this result to answer my previous request.`);
+    } catch (e) { setError(e); } finally { setMcpBusy(''); }
   }
   const onKey = (e: React.KeyboardEvent) => {
     if (menu.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { e.preventDefault(); setHi(h => (h + (e.key === 'ArrowDown' ? 1 : -1) + menu.length) % menu.length); return; }
@@ -109,6 +123,15 @@ export default function Chat({ brand, docs, settings, onClose, onPlan }: { brand
           <p className="small muted">Type <b>@</b> to point me at one document or agent. I suggest actions; you click them. I never publish or send anything.</p>{!status.ai.ok && <p className="small err-text">AI chat is coming soon.</p>}</div>}
         {msgs.map((m, i) => <div key={i} className={`msg ${m.role}`}>{m.role === 'cmo' ? <div className="prose small" dangerouslySetInnerHTML={{ __html: mdToHtml(m.content) }} /> : <p className="pre">{m.content}</p>}
           {!!m.tools?.length && <div className="small muted" style={{ margin: '6px 0' }}>Used live data: {m.tools.join(' · ')}</div>}
+          {!!m.pendingMcp?.length && <div className="stack" style={{ margin: '8px 0' }}>{m.pendingMcp.map((c, j) => <div key={j} className="note" role="group" aria-label={`Confirm MCP tool ${c.tool}`}>
+            <b>Run MCP tool: {c.tool}</b> <span className="small muted">on {c.title || c.url}</span>
+            {c.why && <p className="small">{c.why}</p>}
+            {c.destructive && <p className="small err-text">Marked destructive by its server — it may delete or overwrite data.</p>}
+            <pre className="code small excerpt">{JSON.stringify(c.args, null, 2).slice(0, 1500)}</pre>
+            <input className="input" type="password" autoComplete="off" placeholder="Bearer token for this run (not stored, optional)" value={mcpToken} onChange={e => setMcpToken(e.target.value)} aria-label="MCP bearer token" />
+            <div className="row"><button className="btn primary sm" disabled={!!mcpBusy} onClick={() => confirmMcp(c)}>{mcpBusy === c.tool ? 'Running…' : 'Confirm & run'}</button>
+            <button className="btn ghost sm" disabled={!!mcpBusy} onClick={() => setMsgs(ms => ms.map(x => ({ ...x, pendingMcp: (x.pendingMcp ?? []).filter(y => y !== c) })))}>Dismiss</button></div>
+          </div>)}</div>}
           {!!m.actions?.length && <div className="acts">{m.actions.map((a, j) => <button key={j} className="btn act sm" onClick={() => { runAction(a); }}>{a.label} →</button>)}</div>}</div>)}
         {busy && <div className="msg cmo"><span className="spin" /> thinking…</div>}
       </div>
@@ -120,7 +143,7 @@ export default function Chat({ brand, docs, settings, onClose, onPlan }: { brand
         <div className="row between"><div className="row">
           <label className="btn ghost sm icon" title="Attach a file (PDF, DOCX, text)" aria-label="Attach a file"><Icon name="clip" /><input type="file" hidden accept={ACCEPT} onChange={async e => { const f = e.target.files?.[0]; e.target.value = ''; if (!f) return; try { setAttach({ name: f.name, text: await readText(f) }); } catch (err) { toast(err instanceof Error ? err.message : String(err), 'err'); } e.target.value = ''; }} /></label>
           <button className="btn ghost sm icon" title="Mention a document or agent" onClick={() => { setInput(i => `${i}@`); box.current?.focus(); }}><Icon name="at" /></button></div>
-          <span className="small muted">1 credit / message</span><button className="btn primary sm" disabled={busy || !input.trim()} onClick={() => send()}><Icon name="send" />Send</button></div>
+          <span className="small muted">2 credits / message</span><button className="btn primary sm" disabled={busy || !input.trim()} onClick={() => send()}><Icon name="send" />Send</button></div>
       </div></>}
   </aside>;
 }

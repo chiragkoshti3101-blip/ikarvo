@@ -51,13 +51,15 @@ function pillOf(r: Row, check?: Check, owner = false): { state: PillState; label
   return { state: 'configured', label: r.connected === false ? 'Configured' : 'Configured', cls: 'warn' };
 }
 
+const origin = () => (typeof window !== 'undefined' ? window.location.origin : 'https://ikarvo-one.vercel.app');
+const exact = (t: string) => t.split('APP_URL').join(origin());
 const checklistText = (st: Setup) => [
   `# ${st.consoleLabel}`,
   st.console, '',
   'Environment variables to add in Vercel → Settings → Environment Variables, then redeploy:',
   ...st.env.map(k => `${k}=`), '',
   'Steps:',
-  ...st.steps.map((s, i) => `${i + 1}. ${s}`), '',
+  ...st.steps.map((s, i) => `${i + 1}. ${exact(s)}`), '',
   `Cost: ${st.tier}`, '',
   `Who can add them: ${st.ask ?? DEFAULT_ASK}`,
 ].join('\n');
@@ -313,7 +315,7 @@ export default function Integrations() {
       </div>
       {isOpen && st && <div style={{ gridColumn: '1 / -1', borderTop: '1px dashed var(--line)', paddingTop: 12, display: 'grid', gap: 8, minWidth: 0 }}>
         {owner && <p className="small muted">{st.consoleLabel} · {st.tier}</p>}
-        {owner && <ol className="small" style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 4 }}>{st.steps.map((x, i) => <li key={i}>{x}</li>)}</ol>}
+        {owner && <ol className="small" style={{ margin: 0, paddingLeft: 18, display: 'grid', gap: 4 }}>{st.steps.map((x, i) => <li key={i}>{exact(x)}</li>)}</ol>}
         {owner && <div className="envs">{st.env.map(k => <code key={k}>{k}</code>)}</div>}
         {owner && <p className="small muted"><Icon name="users" size={11} /> {st.ask ?? DEFAULT_ASK}</p>}
         {owner && <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -322,7 +324,8 @@ export default function Integrations() {
           <a className="btn ghost sm" href={st.console} target="_blank" rel="noreferrer"><Icon name="arrow" size={12} /> Open console</a>
         </div>}
         {owner && !!(r.missing ?? []).length && !appP && !byo && <p className="small muted">Add the variables above in Vercel → Settings → Environment Variables, then redeploy. This page re-checks on load.</p>}
-        {r.oauth && owner && <p className="small muted" style={{ overflowWrap: 'anywhere' }}>OAuth redirect URI to register in the provider console: <code>{r.oauth.redirectUri}</code><br />{r.oauth.review}{r.oauth.connected && r.oauth.scopes.length ? <><br />Granted scopes: {r.oauth.scopes.join(', ')}</> : null}</p>}
+        {r.oauth && owner && <p className="small muted" style={{ overflowWrap: 'anywhere' }}>OAuth redirect URI (exact, copy-paste): <code>{r.oauth.redirectUri}</code>{' '}
+          <button type="button" className="btn ghost sm" onClick={() => copy(`uri:${r.id}`, r.oauth!.redirectUri)}>{copied === `uri:${r.id}` ? 'Copied' : 'Copy URI'}</button><br />{r.oauth.review}{r.oauth.connected && r.oauth.scopes.length ? <><br />Granted scopes: {r.oauth.scopes.join(', ')}</> : null}</p>}
         {appP && <AppCredForm p={appP} state={s.setup.app} onDone={load} />}
         {byo && <ByoForm id={provider} schema={byo} saved={byoSaved} onDone={load} />}
         {owner && !!(r.missing ?? []).length && (appP || byo) && <p className="small muted">You can add the variables above in the deployment env (Vercel → Settings → Environment Variables, then redeploy) or save them here for this workspace without a redeploy.</p>}
