@@ -26,9 +26,11 @@ async function run(req: Request) {
 
   const repo: QueueRepo = {
     async due(limit: number): Promise<QueueRow[]> {
-      const { data, error } = await db.from('posts').select('id,title,data').eq('user_id', owner).eq('data->>approved', 'true').lte('data->>at', now.toISOString()).limit(limit);
+      const { data, error } = await db.from('posts').select('id,title,data').eq('user_id', owner).eq('data->>approved', 'true').lte('data->>at', now.toISOString()).order('data->>at', { ascending: true }).limit(Math.min(limit * 4, 200));
       if (error) throw new Error(error.message);
-      return (data ?? []) as QueueRow[];
+      // Finished rows (sent/failed, incl. legacy rows that kept approved=true)
+      // must not fill the batch and starve posts that still need publishing.
+      return ((data ?? []) as QueueRow[]).filter(r => !r.data?.done && r.data?.status !== 'sent' && r.data?.status !== 'failed').slice(0, limit);
     },
     async update(id: string, data: PostData): Promise<void> {
       const { error } = await db.from('posts').update({ data }).eq('id', id).eq('user_id', owner);

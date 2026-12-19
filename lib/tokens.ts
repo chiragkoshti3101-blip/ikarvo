@@ -1,10 +1,15 @@
 import 'server-only';
 import { createHmac, randomBytes } from 'node:crypto';
 import { cred as v } from '@/lib/byo';
+import { oauthConn } from '@/lib/oauth';
+import type { Actor } from '@/lib/auth';
 
 /** TikTok user tokens last 24h. With TIKTOK_CLIENT_KEY/SECRET + TIKTOK_REFRESH_TOKEN (365 days) we mint a fresh one per call. */
 let tt: { token: string; exp: number } | null = null;
-export async function tiktokToken(): Promise<string> {
+export async function tiktokToken(actor?: Actor | null): Promise<string> {
+  // One-click OAuth grant first (auto-refreshed); env/BYO refresh trio / raw token remain the fallback.
+  const conn = await oauthConn('tiktok', actor).catch(() => null);
+  if (conn) return conn.accessToken;
   if (v('TIKTOK_REFRESH_TOKEN') && v('TIKTOK_CLIENT_KEY') && v('TIKTOK_CLIENT_SECRET')) {
     if (tt && tt.exp > Date.now() + 60_000) return tt.token;
     const r = await fetch('https://open.tiktokapis.com/v2/oauth/token/', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -14,7 +19,7 @@ export async function tiktokToken(): Promise<string> {
     tt = { token: d.access_token, exp: Date.now() + (Number(d.expires_in) || 3600) * 1000 }; return tt.token;
   }
   if (v('TIKTOK_ACCESS_TOKEN')) return v('TIKTOK_ACCESS_TOKEN');
-  throw new Error('TikTok is not configured.');
+  throw new Error('TikTok is not connected. Connect TikTok in Integrations, or add TIKTOK_CLIENT_KEY, TIKTOK_CLIENT_SECRET and TIKTOK_REFRESH_TOKEN.');
 }
 /** Required env keys for TikTok: refresh-token mode (recommended) or a raw 24h access token. */
 export const tiktokKeys = () => (!v('TIKTOK_REFRESH_TOKEN') && v('TIKTOK_ACCESS_TOKEN') ? ['TIKTOK_ACCESS_TOKEN'] : ['TIKTOK_CLIENT_KEY', 'TIKTOK_CLIENT_SECRET', 'TIKTOK_REFRESH_TOKEN']);

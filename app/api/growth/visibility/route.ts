@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { requireActor, consumeQuota } from '@/lib/auth';
 import { chat, AiError } from '@/lib/ai';
 import { envValue } from '@/lib/env';
-import { aiProvider } from '@/lib/aiprovider';
+import { aiProvider, validModel } from '@/lib/aiprovider';
 import { webSearch } from '@/lib/search';
 import { readJson, str } from '@/lib/http';
 export const runtime = 'nodejs';
@@ -62,7 +62,12 @@ export async function POST(req: Request) {
   const domain = str(b.domain, 200).replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '');
   const ownPages = new Set((Array.isArray(b.pages) ? b.pages : []).map(p => String(p).replace(/\/+$/, '')));
   const isGrounded = !!b.grounded;
-  const models = (envValue('VISIBILITY_MODELS') || envValue('AI_MODEL') || aiProvider()?.chain[0] || 'openai/gpt-4o-mini').split(',').map(s => s.trim()).filter(Boolean).slice(0, isGrounded && envValue('PERPLEXITY_API_KEY') ? 1 : 4);
+  // Model ids must be valid for the ACTIVE provider: a leftover OpenRouter id in AI_MODEL /
+  // VISIBILITY_MODELS must not be sent to NVIDIA NIM / Mercury / Gemini (it would only 404).
+  const provider = aiProvider();
+  const requested = (envValue('VISIBILITY_MODELS') || envValue('AI_MODEL') || provider?.chain[0] || 'openai/gpt-4o-mini').split(',').map(s => s.trim()).filter(Boolean);
+  const valid = provider ? requested.map(m => validModel(provider.id, m)).filter(Boolean) : requested;
+  const models = (valid.length ? valid : [provider?.chain[0] || 'openai/gpt-4o-mini']).slice(0, isGrounded && envValue('PERPLEXITY_API_KEY') ? 1 : 4);
   const limited = await consumeQuota(actor, 30, 'visibility'); if (limited) return limited;
   const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const find = (text: string, name: string) => { const m = new RegExp(`\\b${esc(name)}\\b`, 'i').exec(text); return m ? m.index : -1; };
@@ -77,13 +82,20 @@ export async function POST(req: Request) {
         citations: a.citations.slice(0, 12), cited: citedOwn.length > 0, citedPages: citedOwn.filter(u => ownPages.has(u.replace(/\/+$/, ''))) });
     }
     const share = results.length ? results.filter(r => r.mentioned).length / results.length : 0;
-    return NextResponse.json({ results, share, citedShare: isGrounded && results.length ? results.filter(r => r.cited).length / results.length : null, grounded: isGrounded, models: [...new Set(results.map(r => r.model).filter(Boolean))], checkedAt: new Date().toISOString() });
+    return NextResponse.json({ results, share, citedShare: isGrounded && results.length ? results.filter(r => r.cited).length / results.length : null, grounded: isGrounded, models: [...new Set(results.map(r => r.model).filter(Boolean))], checkedAt: new Date().toISOString(),
+      // Honest measurement: this is a proxy through the configured provider, never a scrape of a
+      // consumer AI app, and no engine's ranking/mention can be guaranteed.
+      measurement: { method: isGrounded ? (envValue('PERPLEXITY_API_KEY') ? 'perplexity-sonar' : provider?.id === 'openrouter' ? 'openrouter-online' : 'provider+live-web-search') : 'provider-model-memory',
+        provider: provider?.name ?? null,
+        measures: isGrounded ? 'Whether search-grounded answers name the brand and cite its domain, for these prompts, at this time.' : 'Whether the configured model names the brand from memory, for these prompts, at this time.',
+        doesNotMeasure: 'Native ChatGPT / Gemini / Google AI Overviews / Copilot / Claude app answers. Those surfaces personalise, localise and change without notice; treat this as a directional baseline, re-measured on the same prompts.',
+        guarantee: 'None. GEO/AEO work can improve crawlability, entity clarity and citability; no one can guarantee a mention, citation or rank in any AI engine.' } });
   } catch (e) {
     await refund(actor, 'visibility');
     const err = e instanceof AiError ? e : new AiError(String(e));
     return NextResponse.json({
       error: err.message, code: err.status === 503 ? 'ai_unavailable' : 'provider_error',
-      setup: err.status === 503 ? ['AI_API_KEY'] : [],
+      setup: err.status === 503 ? ['AI_API_KEY or NVIDIA_API_KEY or INCEPTION_API_KEY or GEMINI_API_KEY'] : [],
       hint: err.status === 503 ? 'Visibility needs an AI provider to answer the prompts. Until one is configured you can still use Site crawl, Backlinks and the weekly Report.' : 'The AI provider rejected the request. Try again; if it keeps failing, check the provider status and model name.',
       alternative: { tab: 'crawl', label: 'Run a site crawl instead', why: 'Technical SEO works without any AI key.' },
       canRun: false,

@@ -5,6 +5,7 @@ import { publisherStatus } from '@/lib/publishers';
 import { QUEUE_STATUSES, summarize, type QueueRow } from '@/lib/queue';
 import { adminClient } from '@/lib/supabase/admin';
 import { withActorCreds } from '@/lib/byo';
+import { CHANNEL_OAUTH, oauthStatus } from '@/lib/oauth';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
@@ -18,6 +19,15 @@ export async function GET() {
   const actor = await requireActor();
   // Resolve this actor's BYO credentials first so the composer's "configured" flags match a real publish.
   const base = await withActorCreds(actor instanceof NextResponse ? null : actor, async () => publisherStatus());
+  // One-click OAuth grants count as configured for the composer, with the connected account named.
+  if (!(actor instanceof NextResponse)) {
+    const oauth = await oauthStatus(actor).catch(() => null);
+    if (oauth) for (const [channel, provider] of Object.entries(CHANNEL_OAUTH)) {
+      const st = oauth[provider]; const row = (base.social as Record<string, Record<string, unknown>>)[channel];
+      if (row && st.connected) Object.assign(row, { ok: true, missing: [], oauth: { provider, account: st.account, expiresAt: st.expiresAt } });
+      else if (row) row.oauth = { provider, configured: st.configured, missing: st.missing, expired: st.expired };
+    }
+  }
   if (actor instanceof NextResponse) return NextResponse.json({ ...base, queue: { configured: false, missing: ['SCHEDULER_OWNER_USER_ID', 'SUPABASE_SERVICE_ROLE_KEY'], posts: [], statuses: QUEUE_STATUSES } });
 
   const owner = envValue('SCHEDULER_OWNER_USER_ID');

@@ -45,7 +45,7 @@ type PubStatus = { social: Record<string, { label: string; ok: boolean; missing:
 function ics(posts: Doc<Post>[]) {
   const stamp = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
   const esc = (s: string) => s.replace(/[\\,;]/g, m => `\\${m}`).replace(/\n/g, '\\n');
-  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Ikarvo//Content Calendar//EN', ...posts.flatMap(p => { const d = new Date(p.data.when); return ['BEGIN:VEVENT', `UID:${p.id}@ikarvo`, `DTSTAMP:${stamp(new Date())}`, `DTSTART:${stamp(d)}`, `DTEND:${stamp(new Date(d.getTime() + 15 * 60000))}`, `SUMMARY:${esc(`Post to ${p.data.channel}`)}`, `DESCRIPTION:${esc(`${p.data.text}\n\n${p.data.hashtags.map(h => `#${h.replace(/^#/, '')}`).join(' ')}`)}`, 'END:VEVENT']; }), 'END:VCALENDAR'].join('\r\n');
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Ikarvo//Content Calendar//EN', ...posts.flatMap(p => { const d = new Date(p.data.at ?? p.data.when); if (Number.isNaN(d.getTime())) return []; return ['BEGIN:VEVENT', `UID:${p.id}@ikarvo`, `DTSTAMP:${stamp(new Date())}`, `DTSTART:${stamp(d)}`, `DTEND:${stamp(new Date(d.getTime() + 15 * 60000))}`, `SUMMARY:${esc(`Post to ${p.data.channel}`)}`, `DESCRIPTION:${esc(`${p.data.text}\n\n${p.data.hashtags.map(h => `#${h.replace(/^#/, '')}`).join(' ')}`)}`, 'END:VEVENT']; }), 'END:VCALENDAR'].join('\r\n');
 }
 const localInput = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
@@ -70,7 +70,7 @@ export default function Marketing() {
   const [keptPrev, setKeptPrev] = useState(false);
   const [draft, setDraft] = useState<Post>({ channel: 'X', when: localInput(new Date(Date.now() + 86400000)), text: '', hashtags: [] });
 
-  useEffect(() => { store.list<Post>('posts').then(setPosts).catch(setError); }, [store]);
+  useEffect(() => { store.list<Post>('posts').then(list => setPosts(list.map(p => ({ ...p, data: { ...p.data, hashtags: Array.isArray(p.data.hashtags) ? p.data.hashtags : [], text: p.data.text ?? '', channel: p.data.channel ?? 'X', when: p.data.when ?? (p.data.at ? localInput(new Date(p.data.at)) : localInput(new Date())) } })))).catch(setError); }, [store]);
   // Posts rehydrate above; campaigns/listings were saved but never read back, so a reload showed the
   // empty state even though the generated copy existed. Load the newest saved doc once on mount.
   useEffect(() => {
@@ -87,10 +87,17 @@ export default function Marketing() {
   }, [store]);
   useEffect(() => { const d = brandDoc?.docs; if (d) setBrief(b => ({ ...b, product: `${d.product.name}: ${d.product.oneLiner} ${d.product.whatItDoes}`.slice(0, 600), audience: d.positioning.icp.map(i => i.segment).join('; ').slice(0, 300), voice: d.voice.traits.join(', ') })); }, [brandDoc]);
   async function publish(p: Doc<Post>) {
-    const ch = SLUG[p.data.channel]; if (!ch) return;
+    const ch = SLUG[p.data.channel]; if (!ch) { setError(new Error(`${p.data.channel} has no publishing API here. Copy the post and publish it manually.`)); return; }
+    const problem = postProblem(p.data.channel, p.data.text, p.data.hashtags, p.data.mediaUrl);
+    if (problem) { setError(new Error(problem)); return; }
     setBusy(p.id); setError(null);
-    try { const text = `${p.data.text}${p.data.hashtags.length ? `\n\n${p.data.hashtags.map(h => `#${h.replace(/^#/, '')}`).join(' ')}` : ''}`; const r = await api<{ url: string }>(`/api/publish/social/${ch}`, { text, mediaUrl: p.data.mediaUrl }); const d = await store.save<Post>('posts', { id: p.id, title: p.title, data: { ...p.data, done: true, publishedUrl: r.url, lastError: undefined } }); setPosts(x => x.map(y => y.id === p.id ? d : y)); toast(`Published to ${p.data.channel}`); }
-    catch (e) { setError(e); } finally { setBusy(''); }
+    let url = '';
+    try { const text = `${p.data.text}${p.data.hashtags.length ? `\n\n${p.data.hashtags.map(h => `#${h.replace(/^#/, '')}`).join(' ')}` : ''}`; const r = await api<{ url: string }>(`/api/publish/social/${ch}`, { text, mediaUrl: p.data.mediaUrl }); url = r.url; }
+    catch (e) { setError(e); setBusy(''); return; }
+    try { const d = await store.save<Post>('posts', { id: p.id, title: p.title, data: { ...p.data, done: true, approved: false, publishedUrl: url, lastError: undefined } }); setPosts(x => x.map(y => y.id === p.id ? d : y)); toast(`Published to ${p.data.channel}`); }
+    catch { setPosts(x => x.map(y => y.id === p.id ? { ...y, data: { ...y.data, done: true, approved: false, publishedUrl: url } } : y));
+      setError(new Error(`Published to ${p.data.channel} (${url}), but saving that fact failed. Do not publish it again; mark it posted once storage is back.`)); }
+    finally { setBusy(''); }
   }
   const sorted = [...posts].sort((a, b) => a.data.when.localeCompare(b.data.when));
 
@@ -128,9 +135,30 @@ export default function Marketing() {
       if (hasResult) setKeptPrev(true);
     } finally { setBusy(''); }
   }
-  async function addPost() { if (!draft.text.trim()) return; try { const d = await store.save<Post>('posts', { title: `${draft.channel} post`, data: { ...draft, at: new Date(draft.when).toISOString(), approved: false } }); setPosts(x => [d, ...x]); setDraft({ ...draft, text: '' }); toast('Post scheduled in your calendar'); } catch (e) { setError(e); } }
-  async function toggle(p: Doc<Post>) { const d = await store.save<Post>('posts', { id: p.id, title: p.title, data: { ...p.data, done: !p.data.done } }); setPosts(x => x.map(y => y.id === p.id ? d : y)); }
-  async function approve(p: Doc<Post>) { const d = await store.save<Post>('posts', { id: p.id, title: p.title, data: { ...p.data, at: p.data.at ?? new Date(p.data.when).toISOString(), approved: !p.data.approved, attempts: 0, lastError: undefined } }); setPosts(x => x.map(y => y.id === p.id ? d : y)); toast(!d.data.approved ? 'Approval removed' : status.scheduler.ok && email !== 'preview@local' ? 'Approved: the scheduler will publish it at its time' : 'Approved. The scheduler is not running here (needs its keys and a signed-in account), so use Publish now'); }
+  function postProblem(channel: string, text: string, hashtags: string[], mediaUrl?: string): string | null {
+    const full = text.length + (hashtags.length ? hashtags.join(' ').length + hashtags.length + 2 : 0);
+    if (LIMITS[channel] && full > LIMITS[channel]) return `${channel} posts are limited to ${LIMITS[channel]} characters; this one is ${full} including hashtags.`;
+    if ((channel === 'Instagram' || channel === 'TikTok') && !/^https:\/\//.test(mediaUrl ?? '')) return `${channel} needs a public https ${channel === 'TikTok' ? 'video' : 'image'} URL before it can publish. Add one in the composer (media field) — a file in Ad Studio Deliver is not a public URL.`;
+    return null;
+  }
+  async function addPost() { if (!draft.text.trim()) return; setError(null);
+    const at = new Date(draft.when);
+    if (Number.isNaN(at.getTime())) { setError(new Error('Pick a date and time for the post.')); return; }
+    if (at.getTime() <= Date.now()) { setError(new Error('That time is in the past. Pick a future time, or use Publish now after scheduling.')); return; }
+    const problem = postProblem(draft.channel, draft.text, draft.hashtags, draft.mediaUrl);
+    if (problem) { setError(new Error(problem)); return; }
+    try { const d = await store.save<Post>('posts', { title: `${draft.channel} post`, data: { ...draft, mediaUrl: draft.mediaUrl?.trim() || undefined, at: at.toISOString(), approved: false } }); setPosts(x => [d, ...x]); setDraft({ ...draft, text: '', mediaUrl: undefined }); toast('Post scheduled in your calendar (not approved yet)'); } catch (e) { setError(e); } }
+  async function toggle(p: Doc<Post>) { const d = await store.save<Post>('posts', { id: p.id, title: p.title, data: { ...p.data, done: !p.data.done, approved: p.data.done ? p.data.approved : false } }); setPosts(x => x.map(y => y.id === p.id ? d : y)); }
+  async function approve(p: Doc<Post>) { setError(null);
+    if (!p.data.approved) {
+      const at = new Date(p.data.at ?? p.data.when);
+      if (Number.isNaN(at.getTime()) || at.getTime() <= Date.now()) { setError(new Error('This post is due in the past, so approving it would publish immediately on the next scheduler run. Reschedule it first, or use Publish now.')); return; }
+      const problem = postProblem(p.data.channel, p.data.text, p.data.hashtags, p.data.mediaUrl);
+      if (problem) { setError(new Error(problem)); return; }
+      const ch = SLUG[p.data.channel];
+      if (pub && ch && pub.social[ch] && !pub.social[ch].ok) { setError(new Error(`${p.data.channel} is not set up (${pub.social[ch].missing.join(', ')}), so the scheduler cannot publish this. Add the keys in Integrations, then approve.`)); return; }
+    }
+    const d = await store.save<Post>('posts', { id: p.id, title: p.title, data: { ...p.data, at: p.data.at ?? new Date(p.data.when).toISOString(), approved: !p.data.approved, attempts: 0, lastError: undefined } }); setPosts(x => x.map(y => y.id === p.id ? d : y)); toast(!d.data.approved ? 'Approval removed' : status.scheduler.ok && email !== 'preview@local' ? 'Approved: the scheduler will publish it at its time' : 'Approved. The scheduler is not running here (needs its keys and a signed-in account), so use Publish now'); }
   async function remove(id: string) { await store.remove('posts', id); setPosts(x => x.filter(y => y.id !== id)); }
   const csv = () => download('content-calendar.csv', ['channel,when,text,hashtags,media,approved,posted,url', ...sorted.map(p => [p.data.channel, p.data.when, p.data.text, p.data.hashtags.join(' '), p.data.mediaUrl ?? '', p.data.approved ? 'yes' : 'no', p.data.done ? 'yes' : 'no', p.data.publishedUrl ?? ''].map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))].join('\n'), 'text/csv');
   const set = (k: keyof typeof brief) => (e: { target: { value: string } }) => setBrief({ ...brief, [k]: k === 'days' ? Math.min(30, Math.max(3, Number(e.target.value) || 14)) : e.target.value });

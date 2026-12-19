@@ -3,6 +3,8 @@ import { createHmac } from 'node:crypto';
 import { cred as v } from '@/lib/byo';
 import { mdToHtml } from '@/lib/markdown';
 import { tiktokToken, tiktokKeys, xAuthHeader, xMode } from '@/lib/tokens';
+import { CHANNEL_OAUTH, metaPageOf, oauthConn, type OAuthConn } from '@/lib/oauth';
+import type { Actor } from '@/lib/auth';
 import { RETRY_CAP, QUEUE_STATUSES } from '@/lib/queue';
 export const GRAPH = () => v('META_GRAPH_VERSION') || 'v26.0';
 
@@ -45,8 +47,11 @@ export function articleCopy(target: string, a: Article): CopyAsset {
   const frontmatter = `---\ntitle: ${JSON.stringify(a.title)}\n${a.slug ? `slug: ${a.slug}\n` : ''}${a.excerpt ? `description: ${JSON.stringify(a.excerpt)}\n` : ''}---\n\n${a.markdown}`;
   return { text: a.markdown, markdown: frontmatter, html: mdToHtml(a.markdown), title: a.title, target, note: a.excerpt ?? 'Draft article; paste into your CMS editor.' };
 }
-function needsKeysBody(kind: 'channel' | 'target', id: string, label: string, missing: string[], copy: CopyAsset): PublishOutcome {
-  return { status: 200, body: { ok: false, code: 'needs_keys', [kind]: id, missing, detail: `${label} is not configured. Add ${missing.join(', ')} to publish directly — the finished copy is included so you can post it now.`, copy, export: 'markdown' } };
+function needsKeysBody(kind: 'channel' | 'target', id: string, label: string, missing: string[], copy: CopyAsset, detail?: string): PublishOutcome {
+  return { status: 200, body: { ok: false, code: 'needs_keys', [kind]: id, missing, detail: detail ?? `${label} is not configured. Add ${missing.join(', ')} to publish directly — the finished copy is included so you can post it now.`, copy, export: 'markdown' } };
+}
+function notConnectedBody(channel: string, label: string, detail: string, copy: CopyAsset): PublishOutcome {
+  return { status: 200, body: { ok: false, code: 'not_connected', channel, detail, copy, export: 'markdown' } };
 }
 function invalid(message: string, extra?: Record<string, unknown>): PublishOutcome {
   return { status: 400, body: { ok: false, code: 'invalid', error: message, ...extra } };
@@ -57,28 +62,35 @@ function upstream(label: string, e: unknown): PublishOutcome {
 }
 
 export type SocialPost = { text: string; mediaUrl?: string; title?: string };
-export const SOCIAL: Record<string, { label: string; keys: string[]; needsMedia?: 'image' | 'video'; limit: number; capabilities: SocialCapabilities; publish: (p: SocialPost) => Promise<Res> }> = {
+export const SOCIAL: Record<string, { label: string; keys: string[]; needsMedia?: 'image' | 'video'; limit: number; capabilities: SocialCapabilities; publish: (p: SocialPost, actor?: Actor | null, conn?: OAuthConn | null) => Promise<Res> }> = {
   x: { label: 'X', keys: ['X_ACCESS_TOKEN'], limit: 280, capabilities: {
     limit: 280, media: 'optional',
     hashtags: { allowed: true, recommended: 2, countTowardLimit: true, note: 'Hashtags count toward the 280-character limit; one or two is enough.' },
-    links: { allowed: true, clickable: true, note: 'Links are shortened by t.co and count as 23 characters.' } }, async publish({ text }) {
-    need('X', this.keys); const r = await fetch('https://api.x.com/2/tweets', { method: 'POST', headers: { Authorization: xAuthHeader('POST', 'https://api.x.com/2/tweets'), 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    links: { allowed: true, clickable: true, note: 'Links are shortened by t.co and count as 23 characters.' } }, async publish({ text }, actor, conn) {
+    const oauth = conn ?? await oauthConn('x', actor).catch(() => null);
+    if (!oauth) need('X', this.keys);
+    const auth = oauth ? `Bearer ${oauth.accessToken}` : xAuthHeader('POST', 'https://api.x.com/2/tweets');
+    const r = await fetch('https://api.x.com/2/tweets', { method: 'POST', headers: { Authorization: auth, 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) });
+    if (r.status === 401 && oauth) throw new PublishError('X rejected the connected account (401). Reconnect X in Integrations.');
     if (r.status === 401 && xMode() === 'oauth2') throw new PublishError('X rejected the token (401). OAuth 2.0 user tokens expire after 2 hours; set X_API_KEY, X_API_SECRET, X_ACCESS_TOKEN and X_ACCESS_SECRET (OAuth 1.0a) for a non-expiring server publisher.');
     const d = await j(r, 'X');
     return { id: d.data?.id, url: `https://x.com/i/web/status/${d.data?.id}` }; } },
   linkedin: { label: 'LinkedIn', keys: ['LINKEDIN_ACCESS_TOKEN', 'LINKEDIN_AUTHOR_URN'], limit: 3000, capabilities: {
     limit: 3000, media: 'optional',
     hashtags: { allowed: true, recommended: 3, countTowardLimit: true, note: 'Hashtags count toward the limit; three focused tags work best.' },
-    links: { allowed: true, clickable: true, note: 'Links are clickable; the first 200 characters show before “see more”.' } }, async publish({ text }) {
-    need('LinkedIn', this.keys);
-    const r = await fetch('https://api.linkedin.com/rest/posts', { method: 'POST', headers: { Authorization: `Bearer ${v('LINKEDIN_ACCESS_TOKEN')}`, 'Content-Type': 'application/json', 'LinkedIn-Version': v('LINKEDIN_API_VERSION') || '202610', 'X-Restli-Protocol-Version': '2.0.0' },
-      body: JSON.stringify({ author: v('LINKEDIN_AUTHOR_URN'), commentary: text.replace(/([\\(){}[\]<>@|~_*#])/g, '\\$1'), visibility: 'PUBLIC', distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] }, lifecycleState: 'PUBLISHED', isReshareDisabledByAuthor: false }) });
+    links: { allowed: true, clickable: true, note: 'Links are clickable; the first 200 characters show before “see more”.' } }, async publish({ text }, actor, conn) {
+    const oauth = conn ?? await oauthConn('linkedin', actor).catch(() => null);
+    if (!oauth) need('LinkedIn', this.keys);
+    const r = await fetch('https://api.linkedin.com/rest/posts', { method: 'POST', headers: { Authorization: `Bearer ${oauth?.accessToken ?? v('LINKEDIN_ACCESS_TOKEN')}`, 'Content-Type': 'application/json', 'LinkedIn-Version': v('LINKEDIN_API_VERSION') || '202610', 'X-Restli-Protocol-Version': '2.0.0' },
+      body: JSON.stringify({ author: oauth?.authorId ?? v('LINKEDIN_AUTHOR_URN'), commentary: text.replace(/([\\(){}[\]<>@|~_*#])/g, '\\$1'), visibility: 'PUBLIC', distribution: { feedDistribution: 'MAIN_FEED', targetEntities: [], thirdPartyDistributionChannels: [] }, lifecycleState: 'PUBLISHED', isReshareDisabledByAuthor: false }) });
     if (!r.ok) await j(r, 'LinkedIn'); const id = r.headers.get('x-restli-id') ?? ''; return { id, url: id ? `https://www.linkedin.com/feed/update/${id}` : null }; } },
   threads: { label: 'Threads', keys: ['THREADS_ACCESS_TOKEN', 'THREADS_USER_ID'], limit: 500, capabilities: {
     limit: 500, media: 'optional',
     hashtags: { allowed: true, recommended: 1, countTowardLimit: true, note: 'One topic tag only; extra hashtags count toward the 500 characters.' },
-    links: { allowed: true, clickable: true, note: 'One link per post; it is clickable in the thread.' } }, async publish({ text, mediaUrl }) {
-    need('Threads', this.keys); const base = `https://graph.threads.net/v1.0/${v('THREADS_USER_ID')}`; const tok = v('THREADS_ACCESS_TOKEN');
+    links: { allowed: true, clickable: true, note: 'One link per post; it is clickable in the thread.' } }, async publish({ text, mediaUrl }, actor, conn) {
+    const oauth = conn ?? await oauthConn('threads', actor).catch(() => null);
+    if (!oauth) need('Threads', this.keys);
+    const base = `https://graph.threads.net/v1.0/${oauth?.authorId ?? v('THREADS_USER_ID')}`; const tok = oauth?.accessToken ?? v('THREADS_ACCESS_TOKEN');
     const q = new URLSearchParams({ media_type: mediaUrl ? 'IMAGE' : 'TEXT', text, access_token: tok, ...(mediaUrl ? { image_url: mediaUrl } : {}) });
     const c = await j(await fetch(`${base}/threads?${q}`, { method: 'POST' }), 'Threads');
     const p = await j(await fetch(`${base}/threads_publish?${new URLSearchParams({ creation_id: c.id, access_token: tok })}`, { method: 'POST' }), 'Threads');
@@ -95,17 +107,20 @@ export const SOCIAL: Record<string, { label: string; keys: string[]; needsMedia?
   facebook: { label: 'Facebook Page', keys: ['FACEBOOK_PAGE_ID', 'FACEBOOK_PAGE_TOKEN'], limit: 5000, capabilities: {
     limit: 5000, media: 'optional',
     hashtags: { allowed: true, recommended: 2, countTowardLimit: true, note: 'Hashtags count toward the limit; one or two are enough.' },
-    links: { allowed: true, clickable: true, note: 'Links get a preview card; the first image URL wins.' } }, async publish({ text, mediaUrl }) {
-    need('Facebook', this.keys); const g = GRAPH();
-    const d = await j(await fetch(`https://graph.facebook.com/${g}/${v('FACEBOOK_PAGE_ID')}/${mediaUrl ? 'photos' : 'feed'}`, { method: 'POST', body: new URLSearchParams({ ...(mediaUrl ? { url: mediaUrl, caption: text } : { message: text }), access_token: v('FACEBOOK_PAGE_TOKEN') }) }), 'Facebook');
+    links: { allowed: true, clickable: true, note: 'Links get a preview card; the first image URL wins.' } }, async publish({ text, mediaUrl }, actor, conn) {
+    const page = metaPageOf(conn ?? await oauthConn('meta-social', actor).catch(() => null));
+    if (!page) need('Facebook', this.keys); const g = GRAPH();
+    const pageId = page?.id ?? v('FACEBOOK_PAGE_ID'); const pageToken = page?.token ?? v('FACEBOOK_PAGE_TOKEN');
+    const d = await j(await fetch(`https://graph.facebook.com/${g}/${pageId}/${mediaUrl ? 'photos' : 'feed'}`, { method: 'POST', body: new URLSearchParams({ ...(mediaUrl ? { url: mediaUrl, caption: text } : { message: text }), access_token: pageToken }) }), 'Facebook');
     return { id: d.post_id ?? d.id, url: `https://www.facebook.com/${d.post_id ?? d.id}` }; } },
   instagram: { label: 'Instagram', keys: ['INSTAGRAM_USER_ID', 'FACEBOOK_PAGE_TOKEN'], needsMedia: 'image', limit: 2200, capabilities: {
     limit: 2200, media: 'image_required',
     hashtags: { allowed: true, recommended: 8, countTowardLimit: true, note: 'Up to 30 hashtags; 3–8 is the useful range.' },
     links: { allowed: true, clickable: false, note: 'Caption links are not clickable; put the URL in the bio or first comment.' },
-    note: 'Requires a public JPEG image URL.' }, async publish({ text, mediaUrl }) {
-    need('Instagram', this.keys); if (!mediaUrl) throw new PublishError('Instagram requires an image URL (public JPEG). Add one to the post.');
-    const g = GRAPH(); const base = `https://graph.facebook.com/${g}/${v('INSTAGRAM_USER_ID')}`; const tok = v('FACEBOOK_PAGE_TOKEN');
+    note: 'Requires a public JPEG image URL.' }, async publish({ text, mediaUrl }, actor, conn) {
+    const page = metaPageOf(conn ?? await oauthConn('meta-social', actor).catch(() => null));
+    if (!page?.igId) need('Instagram', this.keys); if (!mediaUrl) throw new PublishError('Instagram requires an image URL (public JPEG). Add one to the post.');
+    const g = GRAPH(); const base = `https://graph.facebook.com/${g}/${page?.igId ?? v('INSTAGRAM_USER_ID')}`; const tok = page?.igId ? page.token : v('FACEBOOK_PAGE_TOKEN');
     const c = await j(await fetch(`${base}/media`, { method: 'POST', body: new URLSearchParams({ image_url: mediaUrl, caption: text, access_token: tok }) }), 'Instagram');
     const p = await j(await fetch(`${base}/media_publish`, { method: 'POST', body: new URLSearchParams({ creation_id: c.id, access_token: tok }) }), 'Instagram');
     return { id: p.id, url: null }; } },
@@ -113,9 +128,10 @@ export const SOCIAL: Record<string, { label: string; keys: string[]; needsMedia?
     limit: 2200, media: 'video_required',
     hashtags: { allowed: true, recommended: 4, countTowardLimit: true, note: 'Hashtags count toward the title limit; 3–5 is typical.' },
     links: { allowed: false, clickable: false, note: 'Caption links are not clickable on TikTok.' },
-    note: 'Requires a video URL on a domain verified in your TikTok developer app.' }, async publish({ text, mediaUrl }) {
-    need('TikTok', tiktokKeys()); if (!mediaUrl) throw new PublishError('TikTok needs a video URL on a domain verified in your TikTok developer app.');
-    const d = await j(await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', { method: 'POST', headers: { Authorization: `Bearer ${await tiktokToken()}`, 'Content-Type': 'application/json; charset=UTF-8' },
+    note: 'Requires a video URL on a domain verified in your TikTok developer app.' }, async publish({ text, mediaUrl }, actor, conn) {
+    const oauth = conn ?? await oauthConn('tiktok', actor).catch(() => null);
+    if (!oauth) need('TikTok', tiktokKeys()); if (!mediaUrl) throw new PublishError('TikTok needs a video URL on a domain verified in your TikTok developer app.');
+    const d = await j(await fetch('https://open.tiktokapis.com/v2/post/publish/video/init/', { method: 'POST', headers: { Authorization: `Bearer ${oauth?.accessToken ?? await tiktokToken(actor)}`, 'Content-Type': 'application/json; charset=UTF-8' },
       body: JSON.stringify({ post_info: { title: text.slice(0, 2200), privacy_level: v('TIKTOK_PRIVACY_LEVEL') || 'SELF_ONLY' }, source_info: { source: 'PULL_FROM_URL', video_url: mediaUrl } }) }), 'TikTok');
     if (d.error?.code && d.error.code !== 'ok') throw new PublishError(`TikTok: ${d.error.message}`);
     return { id: d.data?.publish_id, url: null, status: 'processing' }; } },
@@ -173,19 +189,28 @@ export function publisherStatus() {
  * connection is a 200 needs_keys fallback carrying the copyable asset, and a real
  * upstream rejection is 502 upstream_error. Success requires an upstream id.
  */
-export async function attemptSocial(channel: string, input: { text: string; mediaUrl?: string; title?: string }): Promise<PublishOutcome> {
+export async function attemptSocial(channel: string, input: { text: string; mediaUrl?: string; title?: string }, actor?: Actor | null): Promise<PublishOutcome> {
   const p = SOCIAL[channel];
   if (!p) return { status: 404, body: { ok: false, code: 'invalid', error: `Unknown channel "${channel}". Supported: ${Object.keys(SOCIAL).join(', ')}.` } };
   const text = typeof input.text === 'string' ? input.text : '';
   const mediaUrl = typeof input.mediaUrl === 'string' && input.mediaUrl.trim() ? input.mediaUrl.trim() : undefined;
   if (!text.trim()) return invalid('Nothing to post. Write or generate the copy first.');
   if (text.length > p.limit) return invalid(`${p.label} allows ${p.limit} characters; this post has ${text.length}.`, { limit: p.limit, characters: text.length });
+  // One-click OAuth grant first (per-user, or the scheduler owner's in cron); env/BYO tokens remain the fallback.
+  const oauthProvider = CHANNEL_OAUTH[channel];
+  const conn = oauthProvider ? await oauthConn(oauthProvider, actor).catch(() => null) : null;
+  const copy = () => socialCopy(channel, { text, mediaUrl });
+  if (conn && channel === 'tiktok' && !conn.scopes.includes('video.publish') && p.keys.some(k => !v(k)))
+    return notConnectedBody(channel, p.label, 'TikTok is connected with video.upload only, so Ikarvo can send drafts to your TikTok inbox (Ad Studio → Deliver) but cannot direct-post. Add video.publish to TIKTOK_SCOPES once TikTok approves that scope, then reconnect TikTok in Integrations.', copy());
+  if (conn && channel === 'instagram' && !metaPageOf(conn)?.igId && p.keys.some(k => !v(k)))
+    return notConnectedBody(channel, p.label, 'Facebook is connected but the selected Page has no linked Instagram professional account. Link one in Meta Business settings, pick that Page in Integrations, or set INSTAGRAM_USER_ID + FACEBOOK_PAGE_TOKEN.', copy());
   const missing = p.keys.filter(k => !v(k));
-  if (missing.length) return needsKeysBody('channel', channel, p.label, missing, socialCopy(channel, { text, mediaUrl }));
+  if (!conn && missing.length) return needsKeysBody('channel', channel, p.label, missing, copy(),
+    oauthProvider ? `${p.label} is not connected. Press Connect for ${p.label} in Integrations (one-click OAuth once the workspace owner registers the app), or add ${missing.join(', ')} — the finished copy is included so you can post it now.` : undefined);
   if (p.needsMedia === 'image' && !mediaUrl) return invalid(`${p.label} needs a public image URL. Add an image to the post, or copy the caption below.`, { needsMedia: 'image' });
   if (p.needsMedia === 'video' && !mediaUrl) return invalid(`${p.label} needs a public video URL. Add a video to the post, or copy the caption below.`, { needsMedia: 'video' });
   try {
-    const r = await p.publish({ text, mediaUrl, title: input.title });
+    const r = await p.publish({ text, mediaUrl, title: input.title }, actor, conn);
     if (!r.id) return { status: 502, body: { ok: false, code: 'upstream_error', detail: `${p.label} accepted the request but returned no post id. Check the account before retrying.` } };
     return { status: 200, body: { ok: true, channel, id: r.id, url: r.url ?? null, status: r.status ?? 'posted', posted: r.status !== 'processing' } };
   } catch (e) {

@@ -89,16 +89,16 @@ export async function runQueue(repo: QueueRepo, opts: { limit?: number; now?: Da
         continue;
       }
       if ((current.attempts ?? 0) >= RETRY_CAP) {
-        next = { ...current, status: 'failed', done: false, lastError: current.lastError ?? `Retry limit reached (${RETRY_CAP}).` };
+        next = { ...current, status: 'failed', done: false, approved: false, lastError: current.lastError ?? `Retry limit reached (${RETRY_CAP}).` };
       } else {
         const slug = channelSlug(current.channel);
         if (!slug) {
-          next = { ...current, status: 'failed', done: false, attempts: RETRY_CAP, lastError: `${current.channel ?? 'This channel'} has no publishing API. Copy the post and publish it manually.` };
+          next = { ...current, status: 'failed', done: false, approved: false, attempts: RETRY_CAP, lastError: `${current.channel ?? 'This channel'} has no publishing API. Copy the post and publish it manually.` };
         } else {
           const out = await attemptSocial(slug, { text: composeText(current), mediaUrl: current.mediaUrl });
           const b = out.body as { ok?: boolean; code?: string; id?: string; url?: string | null; detail?: string; error?: string; missing?: string[] };
           if (b.ok && b.id) {
-            next = { ...current, status: 'sent', done: true, publishedId: b.id, publishedUrl: b.url ?? b.id, publishedAt: at, lastError: undefined, missing: [] };
+            next = { ...current, status: 'sent', done: true, approved: false, publishedId: b.id, publishedUrl: b.url ?? b.id, publishedAt: at, lastError: undefined, missing: [] };
           } else if (b.code === 'needs_keys') {
             const missing = Array.isArray(b.missing) ? b.missing : [];
             next = { ...current, status: 'needs_keys', done: false, missing, lastError: b.detail ?? `Missing keys: ${missing.join(', ')}.` };
@@ -106,7 +106,7 @@ export async function runQueue(repo: QueueRepo, opts: { limit?: number; now?: Da
             // 400-class validation failures are permanent; upstream failures use one retry each.
             const permanent = b.code === 'invalid';
             const attempts = permanent ? RETRY_CAP : (current.attempts ?? 0) + 1;
-            next = { ...current, status: attempts >= RETRY_CAP ? 'failed' : 'queued', attempts, done: false, missing: [], lastError: b.detail ?? b.error ?? 'Publishing failed.' };
+            next = { ...current, status: attempts >= RETRY_CAP ? 'failed' : 'queued', attempts, done: false, approved: attempts < RETRY_CAP, missing: [], lastError: b.detail ?? b.error ?? 'Publishing failed.' };
           }
         }
       }

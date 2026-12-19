@@ -32,6 +32,19 @@ async function seekVideos(p: Project, assets: Assets, t: number) {
 export async function render(p0: Project, assets: Assets, o: RenderOpts): Promise<Rendered> {
   if (typeof VideoEncoder === 'undefined') throw new CodecUnsupported('This browser has no WebCodecs encoder. Use Chrome, Edge or Safari 17+.');
   const p = resolved(p0); const [W, H] = sizeFor(p, o.height); const T = total(p); const frames = Math.ceil(T * o.fps); const warnings: string[] = [];
+  if (!p.scenes.length || T <= 0) throw new Error('Add at least one scene before exporting.');
+  // Media lives in this browser's IndexedDB; a project opened elsewhere (or after
+  // storage was cleared) references assets that are not here. Say so instead of
+  // silently exporting a video with holes / no audio.
+  const missing: string[] = [];
+  if (p.brand.logo && !assets.has(p.brand.logo)) missing.push('logo');
+  for (const [label, tr] of [['music', p.music], ['voiceover', p.voice], ['actor video', p.avatar]] as const) {
+    if (tr && !assets.get(tr.asset)?.buffer && !assets.has(tr.asset)) missing.push(label);
+    else if (tr && label !== 'actor video' && !assets.get(tr.asset)?.buffer) missing.push(`${label} audio`);
+  }
+  const missingScenes = p.scenes.filter(sc => sc.image && !assets.has(sc.image)).length;
+  if (missingScenes) missing.push(`media in ${missingScenes} scene${missingScenes > 1 ? 's' : ''}`);
+  if (missing.length) warnings.push(`Missing in this browser: ${missing.join(', ')}. Re-upload in the editor, or export from the browser where you added it — this render will have gaps.`);
   const candidates = o.format === 'mp4' ? ['avc1.640028', 'avc1.4d0028', 'avc1.42e01f'] : ['vp09.00.40.08', 'vp8'];
   let codec = ''; const bitrate = Math.round(W * H * o.fps * 0.14);
   for (const c of candidates) { const r = await VideoEncoder.isConfigSupported({ codec: c, width: W, height: H, bitrate, framerate: o.fps }).catch(() => ({ supported: false })); if (r.supported) { codec = c; break; } }
@@ -80,13 +93,13 @@ export async function render(p0: Project, assets: Assets, o: RenderOpts): Promis
 export async function webmToMp4(webm: Blob, onProgress?: (p: number) => void): Promise<Blob> {
   const { FFmpeg } = await import('@ffmpeg/ffmpeg'); const { toBlobURL, fetchFile } = await import('@ffmpeg/util');
   const ff = new FFmpeg(); const base = 'https://unpkg.com/@ffmpeg/core@0.12.10/dist/umd';
-  ff.on('progress', e => onProgress?.(e.progress));
+  ff.on('progress', e => onProgress?.(Math.min(1, Math.max(0, e.progress))));
   await ff.load({ coreURL: await toBlobURL(`${base}/ffmpeg-core.js`, 'text/javascript'), wasmURL: await toBlobURL(`${base}/ffmpeg-core.wasm`, 'application/wasm') });
   await ff.writeFile('in.webm', await fetchFile(webm));
   const code = await ff.exec(['-i', 'in.webm', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', 'out.mp4']);
   if (code !== 0) throw new Error(`ffmpeg exited with code ${code}`);
-  const data = await ff.readFile('out.mp4'); ff.terminate();
-  return new Blob([new Uint8Array(data as Uint8Array)], { type: 'video/mp4' });
+  try { const data = await ff.readFile('out.mp4'); return new Blob([new Uint8Array(data as Uint8Array)], { type: 'video/mp4' }); }
+  finally { ff.terminate(); }
 }
 
 /** Still frame → PNG (for thumbnails and static ads). */
