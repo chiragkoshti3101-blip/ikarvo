@@ -11,7 +11,7 @@ const API_WINDOW = 60_000;
 function csp() {
   const sb = (process.env.NEXT_PUBLIC_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
   const conn = [`'self'`];
-  if (sb) conn.push(sb);
+  if (sb) { conn.push(sb); conn.push(sb.replace(/^https:/, 'wss:')); }
   // Dev-only: Next.js dev server uses eval() for React Fast Refresh / HMR.
   // Production builds never eval, so keep script-src strict there.
   const devEval = process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : '';
@@ -43,7 +43,11 @@ export async function middleware(request: NextRequest) {
 
   // API flood guard (all API routes except the Stripe webhook, which is on the matcher exclusion).
   if (request.nextUrl.pathname.startsWith('/api/')) {
-    const rl = rateLimit(clientIp(request), API_LIMIT, API_WINDOW);
+    const path = request.nextUrl.pathname;
+    // Tiered limits: expensive/abuse-prone routes get far less than reads.
+    const limit = /^\/api\/(generate|media|ad\/|cmo\/chat|growth\/|creative|marketing)/.test(path) ? 30
+      : /^\/api\/(waitlist|analytics|skills|mcp|integrations\/test)/.test(path) ? 60 : API_LIMIT;
+    const rl = rateLimit(`${limit}:${clientIp(request)}`, limit, API_WINDOW);
     if (!rl.ok) {
       return NextResponse.json({ error: 'Too many requests. Slow down and try again.' }, {
         status: 429,

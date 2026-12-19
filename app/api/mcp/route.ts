@@ -15,7 +15,7 @@ export const maxDuration = 90;
  *    mode; preview mode has no server store, so the UI's local allowlist flag
  *    plus the explicit confirmation are required instead).
  * The bearer token travels with each request and is never stored or logged.
- * The CMO chat does not call MCP tools on its own; calls are user-run here.
+ * CMO chat may propose allowlisted calls; execution still requires explicit user confirmation here.
  */
 export async function POST(req: Request) {
   const actor = await requireActor(); if (actor instanceof NextResponse) return actor;

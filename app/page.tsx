@@ -7,6 +7,7 @@ import ThemeToggle from '@/components/ThemeToggle';
 import Icon from '@/components/Icon';
 import LandingMotion from '@/components/LandingMotion';
 import AuthCta, { PrimaryCta, AuthTextLink } from '@/components/AuthCta';
+import WaitlistForm from '@/components/WaitlistForm';
 import type { Metadata } from 'next';
 import { SHOWCASE_APP_HABIT, SHOWCASE_SITE_DESKTOP, SHOWCASE_SITE_MOBILE } from '@/lib/showcase';
 
@@ -134,6 +135,7 @@ export default function Landing() {
       <p className="center"><Link prefetch={false} href="/pricing" className="btn ghost">Compare plans, add-ons &amp; FAQ →</Link></p>
     </section>
 
+    <section className="cta reveal" id="waitlist"><div><h2 className="display">Get founding access.</h2><p>Paid plans and new integrations open in waves. Join the waitlist and we email you when your wave opens — no spam, no card.</p><WaitlistForm source="landing" /></div></section>
     <section className="cta reveal"><div><h2 className="display">Ship it <em>today.</em></h2><p>Describe the product. Ikarvo builds it, deploys it and writes the launch.</p><div className="row center-row"><PrimaryCta size="lg" /><a href="#pricing" className="btn ghost lg">See pricing</a></div></div></section>
 
     </main>

@@ -117,6 +117,29 @@ async function main() {
   const account = await get('/api/account/delete', { method: 'POST' });
   check('account delete refuses without auth', [400, 401, 403, 405, 503].includes(account.status), `got ${account.status}`);
 
+  // --- Waitlist + analytics + MCP confirm gate + pricing consistency ---
+  const wlBad = await post('/api/waitlist', { email: 'not-an-email' });
+  check('waitlist invalid email → 400', wlBad.status === 400, `got ${wlBad.status}`);
+  const wl = await post('/api/waitlist', { email: 'smoke@example.com', source: 'smoke', plan: 'pro' });
+  check('waitlist valid email accepted or clean 503', [200, 503].includes(wl.status), `got ${wl.status}`);
+  const ev = await post('/api/analytics/event', { event: 'pageview', path: '/' });
+  check('analytics pageview → 200', ev.status === 200, `got ${ev.status}`);
+  const evBad = await post('/api/analytics/event', { event: 'nope', path: '/' });
+  check('analytics unknown event → 400', evBad.status === 400, `got ${evBad.status}`);
+  if (PREVIEW) {
+    const mcpNoConfirm = await post('/api/mcp', { action: 'call', url: 'https://mcp.example.com/mcp', tool: 'x', arguments: {}, confirm: false, allowlisted: true });
+    check('mcp call without confirm → 400', mcpNoConfirm.status === 400, `got ${mcpNoConfirm.status}`);
+    const mcpNotAllowed = await post('/api/mcp', { action: 'call', url: 'https://mcp.example.com/mcp', tool: 'x', arguments: {}, confirm: true, allowlisted: false });
+    check('mcp non-allowlisted → 403', mcpNotAllowed.status === 403, `got ${mcpNotAllowed.status}`);
+    const checkout = await post('/api/billing/checkout', { plan: 'agency', cycle: 'annual' });
+    check('checkout unconfigured → clean 503', checkout.status === 503, `got ${checkout.status}`);
+  }
+  const home = await get('/');
+  check('landing has waitlist form', has(home.text, 'waitlist'));
+  const secRes = await fetch(BASE + '/');
+  check('CSP header present', !!secRes.headers.get('content-security-policy'));
+  check('X-Frame-Options DENY', secRes.headers.get('x-frame-options') === 'DENY');
+
   console.log(results.join('\n'));
   console.log(`\n${pass} passed, ${failures.length} failed`);
   if (failures.length) {

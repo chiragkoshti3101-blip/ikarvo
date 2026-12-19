@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { createClient } from '@/lib/supabase/client';
 import type { Plan, ADDONS } from '@/lib/plans';
+import WaitlistForm from './WaitlistForm';
 
 type Props = { plans: Plan[]; addons: typeof ADDONS; checkout: boolean; contact: string; full?: boolean };
 const ROWS: [string, (p: Plan) => string | boolean][] = [
@@ -58,7 +59,7 @@ export default function Pricing({ plans, addons, checkout, contact, full = true 
         <ul className="ticks">{p.perks.map(x => <li key={x}>{x}</li>)}</ul>
       </article>; })}
     </div>
-    {!checkout && <p className="small muted center">Online checkout opens soon. Paid plans are set up on request in the meantime; the Free plan works today.</p>}
+    {!checkout && <div className="card" style={{maxWidth:560,margin:'18px auto',padding:18}}><b>Paid plans open in waves</b><p className="small muted">Online checkout opens soon; the Free plan works today. Join the waitlist for founding pricing.</p><WaitlistForm source="pricing" /></div>}
     {full && <>
       <h2 className="h2 spaced center">Add-ons</h2>
       <div className="addons">{addons.map(a => <div key={a.id} className="card addon"><div><b>{a.name}</b><p className="small muted">{a.detail}</p></div><div className="addon-price">${a.price}<small> one-time</small></div></div>)}</div>
