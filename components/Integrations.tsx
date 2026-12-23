@@ -286,6 +286,8 @@ export default function Integrations() {
   const owner = s.setup.app.owner;
   const connectedRows = allRows.filter(r => pillFor(r).state === 'connected');
   const needKeys = allRows.filter(r => pillFor(r).state === 'needs_keys');
+  // Reuse each provider's existing OAuth URL as a centralized one-click entry point.
+  const quickConnectRows = allRows.filter(r => !!r.configure && pillFor(r).state !== 'connected');
   const next = SETUP_PRIORITY.map(id => rows[id]).find(r => r && pillFor(r).state !== 'connected') ?? allRows.find(r => pillFor(r).state !== 'connected');
 
   const focus = (id: string) => { setOpen(o => ({ ...o, [id]: true })); document.getElementById(`int-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
@@ -357,6 +359,17 @@ export default function Integrations() {
       <p>{owner ? 'One-time setup, then everyone just presses Connect: this page shows Connected (a live call proved it), Needs setup (owner action), and Configured. Users never paste keys — open a row to register the app for the whole workspace.' : 'Connect the accounts you already use. Every row shows Connected once a live call proves it; rows marked Not enabled are switched on by your workspace owner, and you will never have to paste keys for those.'}</p></div>
       <div className="row"><span className="chip">{connectedRows.length}/{allRows.length} connected</span><button className="btn sm" onClick={() => { setS(null); load(); }}><Icon name="refresh" />Re-check</button></div></header>
     <ErrorNote error={error} onClose={() => setError(null)} />
+
+    {quickConnectRows.length > 0 && <section className="int-sec" aria-labelledby="quick-connect-title">
+      <div className="int-head"><h2 className="h2" id="quick-connect-title">Quick connect</h2>
+        <p className="small muted">Choose a ready service to authorize it with its provider and return to Ikarvo.</p>
+        <span className="small muted">{quickConnectRows.length} ready</span></div>
+      <div className="int-rows">{quickConnectRows.map(r => <div className="int-row" key={`quick-${r.id}`}>
+        <div style={{ minWidth: 0 }}><b>{r.name}</b><p className="small muted">{r.what}</p></div>
+        <span className="pill warn"><i />Ready to connect</span>
+        <div className="int-act">{r.configure}</div>
+      </div>)}</div>
+    </section>}
 
     <section className="int-sec">
       <div className="int-head"><h2 className="h2">Setup checklist</h2><p className="small muted">{connectedRows.length} of {allRows.length} connected{needKeys.length ? ` · ${needKeys.length} need keys` : ''}</p></div>
