@@ -127,7 +127,7 @@ async function build(actor: Actor, origin: string) {
 
   const base = sanitize({
     preview: f.preview, features: f, warn,
-    connections: { github: { configured: f.github.ok || !!gh, connected: !!gh, login: gh?.login ?? null }, vercel: { configured: f.vercel.ok || !!vc, connected: !!vc, source: vc?.source ?? null }, google: { configured: f.google.ok, ...google } },
+    connections: { github: { configured: f.github.ok || !!gh, connected: !!gh, login: gh?.login ?? null, avatar: (gh as { avatarUrl?: string | null } | null)?.avatarUrl ?? null }, vercel: { configured: f.vercel.ok || !!vc, connected: !!vc, source: vc?.source ?? null }, google: { configured: f.google.ok, ...google } },
     publishers: pub,
     notify: Object.fromEntries(Object.entries(NOTIFY).map(([k, n]) => [k, { label: n.label, missing: notifyMissing(k as NotifyChannel) }])),
     video: Object.fromEntries(Object.keys(VIDEO_TARGETS).map(k => [k, { label: VIDEO_TARGETS[k as VideoTarget].label, missing: videoMissing(k as VideoTarget) }])),

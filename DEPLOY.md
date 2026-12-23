@@ -63,6 +63,35 @@ account steps (Vercel + Supabase); the repo is already configured for both.
 `/api/status` and **Settings → Setup** list anything still missing. Never paste
 secrets into chat or commit them; set them in the Vercel dashboard.
 
+### GitHub OAuth App (one-click Connect GitHub)
+
+1. Open https://github.com/settings/developers → **OAuth Apps** → **New OAuth App**.
+   Use a separate app for local development if you want both URLs active at once
+   (GitHub allows one callback URL per app).
+2. Fill in the fields:
+   - **Application name**: Ikarvo (or any name).
+   - **Homepage URL**: `https://ikarvo.vercel.app` for production;
+     `http://localhost:3000` for local development.
+   - **Authorization callback URL**: `https://ikarvo.vercel.app/api/github/callback`
+     for production; `http://localhost:3000/api/github/callback` for local
+     development.
+3. Press **Register application**, then **Generate a new client secret**.
+4. Add the two values in Vercel → your project → **Settings → Environment Variables**
+   (Production and Preview), then redeploy:
+   - `GITHUB_CLIENT_ID` — the OAuth App's Client ID.
+   - `GITHUB_CLIENT_SECRET` — the generated Client Secret (server-only, never commit it).
+   - `SESSION_SECRET` must already be set; it seals the stored token.
+
+For local development, put the same two values in `.env.local` and set
+`APP_URL=http://localhost:3000`. The app reads the callback URL from the request
+origin (or `APP_URL`), and `GITHUB_CALLBACK_URL` overrides it if needed.
+
+The flow requests `read:user repo` (repo is needed to push apps, commit articles
+and open SEO pull requests). Tokens are stored server-side in `user_connections`
+(RLS owner-only, sealed with `SESSION_SECRET`). Apply the migration before first
+use: `npx supabase db push` (file `supabase/migrations/20261223090000_github_oauth_connections.sql`).
+Users then press **Connect** on the GitHub row in **Integrations**.
+
 ### Stripe webhook
 
 Point a webhook at `{APP_URL}/api/billing/webhook` with events
