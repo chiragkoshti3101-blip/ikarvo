@@ -17,7 +17,7 @@ type OAuthSt = { provider: string; label: string; configured: boolean; missing: 
 const CHANNEL_OAUTH: Record<string, string> = { x: 'x', linkedin: 'linkedin', threads: 'threads', facebook: 'meta-social', instagram: 'meta-social', tiktok: 'tiktok' };
 type S = {
   preview: boolean; features: Record<string, F>; warn: Record<string, string>;
-  connections: { github: { configured: boolean; connected: boolean; login: string | null }; vercel: { configured: boolean; connected: boolean; source: string | null }; google: { configured: boolean; connected: boolean; youtube: boolean; error?: string } };
+  connections: { github: { configured: boolean; connected: boolean; login: string | null; avatar?: string | null }; vercel: { configured: boolean; connected: boolean; source: string | null }; google: { configured: boolean; connected: boolean; youtube: boolean; error?: string } };
   publishers: { social: Record<string, M & { ok: boolean }>; cms: Record<string, M & { ok: boolean }> };
   notify: Record<string, M>; video: Record<string, M>; avatar: Record<string, M>; tts: Record<string, M>; pagespeed: { keyed: boolean };
   setup: { missing: Record<string, string[]>; hints: Record<string, string>; checks: Record<string, Check>; testable: string[]; configured: Record<string, boolean>;
@@ -119,6 +119,28 @@ function AppCredForm({ p, state, onDone }: { p: AppProv; state: AppState; onDone
     </div>
     {err && <p className="small warn-text">⚠ {err}</p>}
   </div>;
+}
+
+/** One-click OAuth start link with a clear loading state while the browser leaves for the provider. */
+function ConnectLink({ href, label }: { href: string; label: string }) {
+  const [going, setGoing] = useState(false);
+  useEffect(() => {
+    const reset = () => setGoing(false);
+    window.addEventListener('pageshow', reset);
+    return () => window.removeEventListener('pageshow', reset);
+  }, []);
+  return <a className="btn sm" href={href} aria-busy={going} aria-disabled={going} onClick={e => { if (going) { e.preventDefault(); return; } setGoing(true); }}>
+    {going ? <><span className="spin" /> Connecting…</> : label}
+  </a>;
+}
+
+/** GitHub avatar from GitHub's CDN, with a readable fallback when it is missing or blocked. */
+function GhAvatar({ src, login }: { src?: string | null; login: string }) {
+  const [failed, setFailed] = useState(false);
+  const safe = !!src && src.startsWith('https://avatars.githubusercontent.com/');
+  if (!safe || failed) return <span className="avatar" title={`@${login}`} aria-hidden="true">{login.slice(0, 2).toUpperCase()}</span>;
+  // eslint-disable-next-line @next/next/no-img-element -- GitHub avatar served from avatars.githubusercontent.com
+  return <img src={src} alt={`@${login} avatar`} width={28} height={28} referrerPolicy="no-referrer" onError={() => setFailed(true)} style={{ width: 28, height: 28, borderRadius: '50%', objectFit: 'cover', border: '1px solid var(--line)', flex: 'none' }} />;
 }
 
 /** Per-workspace "bring your own" credentials for token-based providers. Saved values are sealed and never echoed. */
@@ -234,7 +256,7 @@ export default function Integrations() {
   const miss = (id: string) => s.setup.missing[id] ?? [];
   const provOf = (id: string) => setupOf(id)?.provider ?? id;
   const checkFor = (id: string): Check | undefined => tests[provOf(id)] ?? s.setup.checks[provOf(id)];
-  const btn = (href: string, label: string) => <a className="btn sm" href={href}>{label}</a>;
+  const btn = (href: string, label: string) => <ConnectLink href={href} label={label} />;
   const ghost = (p: string, label: string, onClick: () => void) => <button className="btn ghost sm" disabled={busy === p} onClick={onClick}>{busy === p ? 'Working…' : label}</button>;
   const off = (p: string) => ghost(p, 'Disconnect', () => disconnect(p));
 
@@ -252,8 +274,10 @@ export default function Integrations() {
   const add = (r: Row) => { rows[r.id] = r; return r; };
 
   add({ id: 'github', name: 'GitHub', what: 'Push apps to repos you own, commit articles and open SEO fix pull requests.', missing: miss('github'), connected: f.github.ok ? c.github.connected : null,
+    hint: c.github.connected && c.github.login ? `Connected as @${c.github.login}` : undefined,
     connectUrl: f.github.ok && !c.github.connected ? '/api/github/connect' : undefined,
-    configure: f.github.ok && !c.github.connected ? btn('/api/github/connect', 'Connect') : null, extra: c.github.connected ? off('github') : null });
+    configure: f.github.ok && !c.github.connected ? btn('/api/github/connect', 'Connect') : null,
+    extra: c.github.connected ? <>{c.github.login && <GhAvatar src={c.github.avatar} login={c.github.login} />}{off('github')}</> : null });
   add({ id: 'vercel', name: 'Vercel', what: 'Deploy your apps to your own Vercel account and get a live URL.', missing: miss('vercel'), connected: f.vercel.ok ? c.vercel.connected : null,
     hint: c.vercel.source === 'env' ? 'Server token (single-owner mode)' : undefined,
     connectUrl: f.vercel.ok && !c.vercel.connected ? '/api/vercel/connect' : undefined,
