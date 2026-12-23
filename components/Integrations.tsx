@@ -30,11 +30,12 @@ type Row = {
   connected?: boolean | null;
   /** Account or engine label for a configured row (e.g. "Serper · Google results"). */
   hint?: string; warn?: string;
-  configure?: ReactNode; extra?: ReactNode; oauth?: OAuthSt;
+  configure?: ReactNode; connectUrl?: string; extra?: ReactNode; oauth?: OAuthSt;
 };
 type Verified = { account: string | null; at: number };
 
 const LS_KEY = 'kx_verified_v1';
+const CONNECT_QUEUE_KEY = 'kx_connect_all_queue_v1';
 const ago = (ts: number) => {
   const s = Math.max(1, Math.round((Date.now() - ts) / 1000));
   if (s < 90) return 'just now';
@@ -171,15 +172,35 @@ export default function Integrations() {
   const [verified, setVerified] = useState<Record<string, Verified>>({});
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [copied, setCopied] = useState('');
+  const [connectAllMessage, setConnectAllMessage] = useState('');
 
   const load = () => fetch('/api/integrations', { cache: 'no-store' }).then(async r => { const j = await r.json(); if (!r.ok) throw new Error(j?.error || 'Could not load integrations.'); setS(j); }).catch(setError);
   useEffect(() => {
     load();
     try { setVerified(JSON.parse(localStorage.getItem(LS_KEY) || '{}') as Record<string, Verified>); } catch { /* no cache */ }
     const q = new URLSearchParams(location.search);
-    if (q.get('connected')) toast(`${q.get('connected')} connected`);
+    const connected = q.get('connected');
+    if (connected) {
+      toast(`${connected} connected`);
+      try {
+        const queued = JSON.parse(sessionStorage.getItem(CONNECT_QUEUE_KEY) || '[]') as { name: string; url: string }[];
+        if (queued.length) {
+          queued.shift();
+          if (queued.length) {
+            sessionStorage.setItem(CONNECT_QUEUE_KEY, JSON.stringify(queued));
+            setConnectAllMessage(`${connected} connected. Next: ${queued[0].name}.`);
+            window.setTimeout(() => window.location.assign(queued[0].url), 900);
+          } else {
+            sessionStorage.removeItem(CONNECT_QUEUE_KEY);
+            setConnectAllMessage('All queued OAuth connections are complete.');
+          }
+        }
+      } catch { sessionStorage.removeItem(CONNECT_QUEUE_KEY); }
+    }
     const errCode = q.get('error');
     if (errCode) {
+      sessionStorage.removeItem(CONNECT_QUEUE_KEY);
+      setConnectAllMessage('Connect-all stopped because a provider did not complete. Review the message below, then restart when ready.');
       const msg = /state/.test(errCode) ? 'Connection link expired or started on another domain/browser. Press Connect again.'
         : /access_denied|declined/.test(errCode) ? 'Access was declined — no connection was saved. Press Connect to try again.'
         : /signin/.test(errCode) ? 'Sign in to Ikarvo first, then reconnect.'
@@ -231,18 +252,22 @@ export default function Integrations() {
   const add = (r: Row) => { rows[r.id] = r; return r; };
 
   add({ id: 'github', name: 'GitHub', what: 'Push apps to repos you own, commit articles and open SEO fix pull requests.', missing: miss('github'), connected: f.github.ok ? c.github.connected : null,
+    connectUrl: f.github.ok && !c.github.connected ? '/api/github/connect' : undefined,
     configure: f.github.ok && !c.github.connected ? btn('/api/github/connect', 'Connect') : null, extra: c.github.connected ? off('github') : null });
   add({ id: 'vercel', name: 'Vercel', what: 'Deploy your apps to your own Vercel account and get a live URL.', missing: miss('vercel'), connected: f.vercel.ok ? c.vercel.connected : null,
     hint: c.vercel.source === 'env' ? 'Server token (single-owner mode)' : undefined,
+    connectUrl: f.vercel.ok && !c.vercel.connected ? '/api/vercel/connect' : undefined,
     configure: f.vercel.ok && !c.vercel.connected ? btn('/api/vercel/connect', 'Connect') : null, extra: c.vercel.connected && c.vercel.source === 'oauth' ? off('vercel') : null });
   add({ id: 'ai', name: 'AI generation', what: 'Writes apps, ads, strategy, posts and articles. Availability comes from aiProvider(); no fixed key name is required.', missing: miss('ai'), hint: s.setup.hints.ai });
   add({ id: 'stripe', name: 'Stripe', what: 'Secure checkout and self-serve billing for paid plans.', missing: miss('stripe'), hint: f.stripe.ok ? 'Live keys present' : undefined, extra: <a className="btn ghost sm" href="/app?view=billing">Billing</a> });
   add({ id: 'google', name: 'Google Search Console + GA4', what: 'Read-only OAuth (webmasters.readonly, analytics.readonly). The refresh token is sealed and refreshed per request; revoked on disconnect.', missing: miss('google'),
     connected: f.google.ok ? c.google.connected : null, warn: c.google.error,
+    connectUrl: f.google.ok && !c.google.connected ? '/api/google/connect?back=integrations' : undefined,
     configure: f.google.ok && !c.google.connected ? btn('/api/google/connect?back=integrations', 'Connect') : null,
     extra: c.google.connected ? <>{off('google')}<a className="btn ghost sm" href="/app?view=marketing&tab=analytics">Open</a></> : null });
   add({ id: 'youtubeUpload', name: 'YouTube upload', what: 'Adds youtube.upload to the same Google grant (incremental consent). Unaudited apps upload as private.', missing: miss('youtubeUpload'),
     connected: f.google.ok ? c.google.youtube : null, hint: c.google.youtube ? 'youtube.upload scope granted' : undefined,
+    connectUrl: f.google.ok && !c.google.youtube ? '/api/google/connect?youtube=1&back=integrations' : undefined,
     configure: f.google.ok && !c.google.youtube ? btn('/api/google/connect?youtube=1&back=integrations', c.google.connected ? 'Add YouTube' : 'Connect') : null });
   add({ id: 'pagespeed', name: 'PageSpeed Insights', what: 'Lighthouse scores. Works without a key at low volume; a key avoids shared-quota 429s.', missing: [], hint: s.pagespeed.keyed ? 'Own API key' : 'Shared quota (no key)' });
   add({ id: 'grounded', name: 'Search-grounded answers', what: 'Perplexity Sonar or OpenRouter :online for AI-visibility checks.', missing: miss('grounded'), hint: f.grounded.note });
@@ -269,6 +294,7 @@ export default function Integrations() {
       connected: oa ? oa.connected : null,
       hint: s.setup.hints[`social:${k}`] ?? s.setup.hints[k] ?? (oa?.connected && oa.account ? `Connected as ${oa.account}` : undefined),
       warn: s.warn[k] ?? (k === 'linkedin' ? s.warn.linkedinVersion : undefined) ?? (oa?.expired ? 'Connection expired — press Reconnect.' : undefined),
+      connectUrl: oa && oa.configured && !oa.connected ? oa.connectUrl : undefined,
       configure: oa && oa.configured && !oa.connected ? btn(oa.connectUrl, oa.expired ? 'Reconnect' : 'Connect') : null,
       extra: oa?.connected ? <>{pagePick}{k !== 'instagram' ? ghost(`oauth/${oa.provider}`, 'Disconnect', () => disconnect(`oauth/${oa.provider}`)) : null}</> : null });
   });
@@ -287,7 +313,28 @@ export default function Integrations() {
   const connectedRows = allRows.filter(r => pillFor(r).state === 'connected');
   const needKeys = allRows.filter(r => pillFor(r).state === 'needs_keys');
   // Reuse each provider's existing OAuth URL as a centralized one-click entry point.
-  const quickConnectRows = allRows.filter(r => !!r.configure && pillFor(r).state !== 'connected');
+  const quickConnectRows = allRows.filter(r => !!r.connectUrl && pillFor(r).state !== 'connected');
+  const connectAllItems: { name: string; url: string }[] = [];
+  const queuedProviders = new Set<string>();
+  const googleNeedsBase = quickConnectRows.some(r => r.id === 'google');
+  for (const r of quickConnectRows) {
+    if (r.id === 'google' && quickConnectRows.some(x => x.id === 'youtubeUpload')) {
+      connectAllItems.push({ name: 'Google + YouTube', url: '/api/google/connect?youtube=1&back=integrations' });
+      queuedProviders.add('google'); queuedProviders.add('youtubeUpload');
+      continue;
+    }
+    if (r.id === 'youtubeUpload' && googleNeedsBase) continue;
+    if (queuedProviders.has(r.oauth?.provider ?? r.id)) continue;
+    queuedProviders.add(r.oauth?.provider ?? r.id);
+    if (r.connectUrl) connectAllItems.push({ name: r.name, url: r.connectUrl });
+  }
+
+  const connectAll = () => {
+    if (!connectAllItems.length) return;
+    sessionStorage.setItem(CONNECT_QUEUE_KEY, JSON.stringify(connectAllItems));
+    setConnectAllMessage(`Starting ${connectAllItems.length} provider authorizations. Approve each provider to continue.`);
+    window.location.assign(connectAllItems[0].url);
+  };
   const next = SETUP_PRIORITY.map(id => rows[id]).find(r => r && pillFor(r).state !== 'connected') ?? allRows.find(r => pillFor(r).state !== 'connected');
 
   const focus = (id: string) => { setOpen(o => ({ ...o, [id]: true })); document.getElementById(`int-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
@@ -362,8 +409,12 @@ export default function Integrations() {
 
     {quickConnectRows.length > 0 && <section className="int-sec" aria-labelledby="quick-connect-title">
       <div className="int-head"><h2 className="h2" id="quick-connect-title">Quick connect</h2>
-        <p className="small muted">Choose a ready service to authorize it with its provider and return to Ikarvo.</p>
+        <p className="small muted">Start all ready OAuth connections together. Each provider still requires your approval; key-based integrations keep their own setup.</p>
         <span className="small muted">{quickConnectRows.length} ready</span></div>
+      <div className="row" style={{ padding: '12px 18px 0', flexWrap: 'wrap', gap: 8 }}>
+        <button type="button" className="btn" onClick={connectAll}>Connect all ready ({connectAllItems.length})</button>
+        {connectAllMessage && <span className="small muted" role="status" aria-live="polite">{connectAllMessage}</span>}
+      </div>
       <div className="int-rows">{quickConnectRows.map(r => <div className="int-row" key={`quick-${r.id}`}>
         <div style={{ minWidth: 0 }}><b>{r.name}</b><p className="small muted">{r.what}</p></div>
         <span className="pill warn"><i />Ready to connect</span>
