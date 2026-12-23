@@ -5,7 +5,7 @@ import { seal, unseal } from '@/lib/seal';
 import type { Actor } from '@/lib/auth';
 
 /**
- * Owner-level OAuth *app* credentials (Google / Meta / Vercel), editable from the
+ * Owner-level OAuth *app* credentials (Google / Meta / Vercel / GitHub), editable from the
  * Integrations page without touching Vercel environment variables.
  *
  * Storage: the existing `settings` table (one row per key, owner-scoped), NOT
@@ -18,8 +18,8 @@ import type { Actor } from '@/lib/auth';
  * Resolution order for connection code: stored app credential → deployment env.
  */
 
-export type AppProvider = 'google' | 'meta' | 'vercel';
-export const APP_PROVIDERS: AppProvider[] = ['google', 'meta', 'vercel'];
+export type AppProvider = 'google' | 'meta' | 'vercel' | 'github';
+export const APP_PROVIDERS: AppProvider[] = ['google', 'meta', 'vercel', 'github'];
 
 type AppMeta = { label: string; keys: string[]; redirect: string; console: string; note: string };
 export const APP: Record<AppProvider, AppMeta> = {
@@ -36,6 +36,13 @@ export const APP: Record<AppProvider, AppMeta> = {
     redirect: '/api/meta/callback',
     console: 'https://developers.facebook.com/apps/',
     note: 'Create a Meta app with Facebook Login, then add the redirect URI shown below to Valid OAuth Redirect URIs.',
+  },
+  github: {
+    label: 'GitHub (OAuth App)',
+    keys: ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'SESSION_SECRET'],
+    redirect: '/api/github/callback',
+    console: 'https://github.com/settings/developers',
+    note: 'Create a GitHub OAuth App (New OAuth App), set its Authorization callback URL to the redirect URI shown below, and paste the Client ID and Client Secret.',
   },
   vercel: {
     label: 'Vercel (OAuth integration)',
@@ -145,6 +152,7 @@ export function providerValues(provider: AppProvider, body: Record<string, unkno
     GOOGLE_CLIENT_ID: 'clientId', GOOGLE_CLIENT_SECRET: 'clientSecret',
     META_APP_ID: 'clientId', META_APP_SECRET: 'clientSecret',
     VERCEL_CLIENT_ID: 'clientId', VERCEL_CLIENT_SECRET: 'clientSecret', VERCEL_INTEGRATION_SLUG: 'slug',
+    GITHUB_CLIENT_ID: 'clientId', GITHUB_CLIENT_SECRET: 'clientSecret',
   };
   return APP[provider].keys.filter(k => STORABLE.has(k)).map(k => ({ key: k, value: String((raw[k] ?? body[k] ?? body[map[k]]) ?? '').trim() }));
 }

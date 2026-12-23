@@ -1,10 +1,15 @@
 import { NextResponse } from 'next/server';
 import { randomBytes } from 'node:crypto';
-import { appUrl, envValue } from '@/lib/env';
+import { requireActor } from '@/lib/auth';
+import { appUrl } from '@/lib/env';
 import { notConfigured } from '@/lib/http';
+import { appCred, appCredsMissing } from '@/lib/appcreds';
+export const dynamic = 'force-dynamic';
 export async function GET(req: Request) {
-  const id = envValue('GITHUB_CLIENT_ID');
-  if (!id || !envValue('GITHUB_CLIENT_SECRET') || !envValue('SESSION_SECRET')) return notConfigured('GitHub', ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'SESSION_SECRET']);
+  const actor = await requireActor(); if (actor instanceof NextResponse) return actor;
+  const keys = ['GITHUB_CLIENT_ID', 'GITHUB_CLIENT_SECRET', 'SESSION_SECRET'];
+  const miss = await appCredsMissing(keys); if (miss.length) return notConfigured('GitHub', miss);
+  const id = await appCred('GITHUB_CLIENT_ID');
   const state = randomBytes(16).toString('hex');
   const u = new URL('https://github.com/login/oauth/authorize');
   u.searchParams.set('client_id', id); u.searchParams.set('scope', 'repo'); u.searchParams.set('state', state);
